@@ -69,8 +69,15 @@ def main():
     cls = type(ex.BinauralCocktail.__name__, (ex.BinauralCocktail,), {'estimators': estimators, '__module__': ex.__name__})
     e = cls(str(root))
     log(f"settings: {settings}; PARAMETERS: {PARAMETERS}; results in {out_dir}")
-    if '--check' in sys.argv:  # cluster/launch_unfreeze_test.sh, on the login node: the pipeline opens; nothing is fitted
-        subjects = list(e.iter('subject'))
+    check = '--check' in sys.argv  # cluster/launch_unfreeze_test.sh, on the login node: the pipeline opens; nothing is fitted
+    subjects = list(e.iter('subject'))
+    # The copy's ICA files are the main analysis' own (copied), but the record of how they were made is in the
+    # main dataset's cache, which is not copied: accept them as they are, so both fits use exactly the main
+    # analysis' cleaned EEG. This writes bookkeeping in the copy only.
+    for subject in subjects[:1] if check else subjects:
+        e.load_ica(accept_stale=True, raw=PARAMETERS['raw'], subject=subject)
+        log(f"ICA of {subject} accepted as it is")
+    if check:
         log(f"check OK: pipeline opens in {root}; tasks {e._tasks}; {len(subjects)} subjects; epochs {epochs}")
         return
 
