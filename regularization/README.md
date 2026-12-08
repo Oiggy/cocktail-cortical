@@ -4,7 +4,7 @@ A study of when each way of regularizing boosting works better or worse, prompte
 *"What are the different conditions under which different regularization strategies might work better or worse? That
 would suggest a couple of test cases to build and then compare different regularization strategies' performance."*
 
-Everything runs on the cluster from this repo. Notebooks on the Mac only read summary files into memory.
+Everything runs on the cluster, started from the notebooks in VS Code on the Mac (section 8). Nothing is saved on the Mac.
 
 ## 1. Question
 
@@ -90,8 +90,8 @@ over subjects. All measures use the held-out test partition that no fitting or s
 | Phase | What | Status |
 |---|---|---|
 | 0 | Pilot: `unfreeze` on the cocktail data (`analysis/unfreeze_test.py`) | done |
-| 1 | Simulations: all strategies x all test cases | ready to run |
-| 2 | Real cocktail data: all strategies x real test cases, with the predictor tests | ready to run |
+| 1 | Simulations: all strategies x all test cases | ready to run (`01_simulations.ipynb`) |
+| 2 | Real cocktail data: all strategies x real test cases, with the predictor tests | ready to run (`02_real_data.ipynb`) |
 | 3 | Linguistic, high-dimensional and sparse predictors (word and phoneme onsets) | needs predictors (see below) |
 | 4 | Interactions: the strategies that matter in phases 1-2, crossed with the properties that matter | after 1-2 |
 | 5 | Write-up | |
@@ -114,22 +114,38 @@ BIDS and on the cluster. Simulated sparse event predictors can be added to `simu
 
 ## 8. Running it
 
-From a cluster login node, in the repo root, after `git pull`:
+From VS Code on the Mac, as with the notebooks in `analysis/`. Everything is computed and kept on the cluster; the Mac
+only sends commands over SSH and reads summary files into memory.
+
+1. In a Mac terminal, in the repo root: `bash cluster/connect.sh` (one Duo login, stays open 12 hours).
+2. Commit and push your changes (GitHub Desktop). The cluster runs the code on GitHub's `main`; the notebooks refuse to
+   submit while this computer has unpushed changes to the code.
+3. `00_setup.ipynb`: updates the cluster's copy of the repo, builds the study's environment the first time, makes the
+   dataset copy, checks everything on the login node, and shows progress and logs. Submits nothing (except its optional
+   last cell, which starts both stages without waiting).
+4. `01_simulations.ipynb` (phase 1) and `02_real_data.ipynb` (phase 2): Run All. The first code cell,
+   `check_results(stage)`, finds what is missing on the cluster, submits the jobs, waits (printing their state), and then
+   the notebook continues with the results. If the jobs hit their time limit it submits again and continues where they
+   stopped (each fit is saved as it finishes); if a round saves nothing new it stops and shows the end of the log.
+
+The jobs take hours (simulations) to a few days (real data). The laptop can be closed at any time: the jobs keep running,
+the cluster emails when they end, and Run All again picks them up (after `bash cluster/connect.sh` if the connection
+closed). The same functions work from a terminal in the repo root:
 
 ```
-bash regularization/cluster/launch.sh simulations   # or: real, all
+python regularization/reg_results.py check              # set up and check the cluster side
+python regularization/reg_results.py run simulations    # or: run real   (add --no-wait to submit and return)
+python regularization/reg_results.py status             # progress of both stages and the jobs
+python regularization/reg_results.py log [JOB]          # end of the latest (or a given) job log
 ```
 
-It checks the environment and inputs on the login node, then submits the jobs (one array task per simulated case; one
-job for the real data), plus a summary job. The laptop can be switched off after `Submitted`. Each fit is saved as it
-finishes; running the same command again continues where it stopped.
+The notebooks also run in the cluster's JupyterHub, from the cluster's copy of the repo (there they use that copy as it
+is, without pulling). By hand on a login node: `bash regularization/cluster/launch.sh check|simulations|real|all`.
 
 Results (on the cluster only): `dataset/cocktail/bids_unfreeze/derivatives/results_regularization/`
 - `simulations/<case>/<strategy>/sub-XX.pickle`, `simulations_summary.pickle`
 - `real/<case>/<strategy>/sub-XX.pickle`, `real_tests/...`, `real_summary.pickle`
-
-Notebooks (VS Code on the Mac, after `bash cluster/connect.sh`; or the cluster's JupyterHub):
-`01_simulations.ipynb`, `02_real_data.ipynb`. They read the summary files only.
+- `requests/<stage>.json`: the jobs last submitted for each stage
 
 ## 9. Files
 
@@ -140,7 +156,8 @@ Notebooks (VS Code on the Mac, after `bash cluster/connect.sh`; or the cluster's
 | `run_simulations.py` | fits every strategy to every simulated case and subject; outcome measures |
 | `run_real.py` | fits every strategy to the real cocktail EEG; predictor tests |
 | `summarize.py` | one summary per stage, with paired comparisons against `base` |
-| `reg_results.py` | reads the summaries from the cluster in the notebooks |
+| `reg_results.py` | runs the study on the cluster from the notebooks (check, submit, wait, resume) and reads the results |
+| `00_setup.ipynb`, `01_simulations.ipynb`, `02_real_data.ipynb` | setup and progress; phase 1; phase 2 |
 | `analysis_paths.py` | where the study reads and writes on the cluster |
 | `cluster/` | Slurm jobs and `launch.sh` |
 
