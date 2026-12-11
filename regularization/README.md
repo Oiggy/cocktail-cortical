@@ -1,151 +1,154 @@
 # Regularization strategies in the boosting framework for TRF estimation
 
-A study of when each way of regularizing boosting works better or worse, prompted by Christian Brodbeck's suggestion:
-*"What are the different conditions under which different regularization strategies might work better or worse? That
-would suggest a couple of test cases to build and then compare different regularization strategies' performance."*
+Implements the research plan "Regularization Study: Research Plan" (shared Google Doc). The study systematically
+compares regularization strategies in eelbrain's boosting algorithm for TRF estimation, to answer: **under what
+data conditions (signal quality, model complexity, TRF shape, predictor structure) does each regularization
+configuration perform best?**
 
-Everything runs on the cluster, started from the notebooks in VS Code on the Mac (section 8). Nothing is saved on the Mac.
+Two halves:
 
-## 1. Question
+- **Simulations** with semi-synthetic EEG (real cocktail-party predictors + designed ground-truth TRFs + 1/f noise):
+  known TRFs, so we measure recovery accuracy, not only prediction.
+- **Real cocktail EEG**: no ground truth, so we measure prediction, split-half reliability, and whether the main
+  analysis's conclusions depend on the strategy.
 
-Boosting estimates a TRF by many small greedy steps, and is regularized by **how it moves and when it stops**, not by a
-penalty term. The question is which of these choices (eelbrain's `boosting` options) give the best TRFs, and under
-which properties of the data. The study has two halves:
+Goal: a practical, condition-dependent guide for choosing regularization settings.
 
-- **Simulations**: known TRFs, so we can measure how close the estimate is to the truth, not only how well it predicts.
-- **Real cocktail EEG**: no ground truth, so we measure prediction, reliability, and whether conclusions change.
+## 1. Regularization strategies (13)
 
-Scope is boosting only. Ridge regression is not a strategy here; it can be one reference line in the paper later.
+Defined in `reg_parameters.STRATEGIES`. `base` is default boosting as the plan defines it; every other strategy
+is a one-step change from it, so a difference in outcome can be traced to that change.
 
-## 2. Strategies (what is varied)
+| Strategy | What it tests |
+|---|---|
+| `base` | Default boosting (global stopping, L2, delta=0.005, no basis) |
+| `basis50` | 50 ms Hamming basis (temporal smoothing of the kernel) |
+| `ss` | Selective stopping (each predictor stops independently) |
+| `ss-basis50` | Selective stopping + basis |
+| `l1` | L1 error (absolute instead of squared) |
+| `l1-ss` | L1 + selective stopping |
+| `delta1` | Smaller step size (0.001), finer-grained fits |
+| `delta10` | Larger step size (0.010), faster/coarser |
+| `delta-halving` | Adaptive step size that halves over iterations |
+| `unfreeze` | Selective stopping + unfreezing stopped predictors |
+| `unfreeze-basis50` | Unfreeze + basis |
+| `unfreeze-l1` | Unfreeze + L1 |
+| `unfreeze-delta1` | Unfreeze + small step size |
 
-All changes are made one at a time from the main analysis' setting (`base`: 50 ms Hamming basis, L1 error,
-delta 0.005, selective stopping 1, no unfreeze). All are fitted with the **same eelbrain build** (the `boosting/unfreeze`
-branch), so no difference comes from software versions. Settings: `reg_parameters.STRATEGIES`.
+The unfreeze strategies use the `boosting/unfreeze` branch of eelbrain. All strategies are fitted with the same
+eelbrain build (environment `cocktail-cortical-unfreeze`), so no difference comes from software versions.
 
-| Family | Strategies | Expected to matter when |
+## 2. Simulated test cases
+
+Semi-synthetic EEG from the real cocktail-party predictors, so the correlation between envelopes and onsets,
+between frequency bands, and between the talkers and the mixture is that of real speech. Only the response and
+the noise are simulated. Cases span the plan's four axes (change one property of `SIM_BASE` at a time; defined
+in `reg_parameters.SIM_SWEEPS` and `SIM_EXTRA_CASES`):
+
+| Axis | Cases | Why |
 |---|---|---|
-| Stopping | `ss0` (all predictors stop together), `ss2`, `ss3` (each stops after 2-3 worse steps), `unfreeze`, `ss2-unfreeze` | null or weak predictors; noisy validation error (low SNR, little data); correlated predictors |
-| Smoothness | `basis0`, `basis25`, `basis100` (basis width) | low SNR (wider helps); sharp responses (wider blurs latencies) |
-| Error function | `l2` vs L1 | outliers / artifacts in the EEG (L1 should be robust) |
-| Step size | `delta2`, `delta10`, `delta-halving` | collinear predictors (small steps commit less greedily); high SNR (finer optimum) |
-
-## 3. Conditions (what makes a strategy win or lose)
-
-Each simulated test case changes **one** property of the data from a base case that resembles a cocktail two-talker
-condition (8 min, held-out r about 0.03, two talkers and the mixture, envelopes and onsets in 8 bands).
-
-| Property | Cases | Why |
-|---|---|---|
-| Signal-to-noise | `target_r` 0.02, 0.05 (base), 0.1, 0.2 | regularization matters most when noise dominates |
-| Amount of data | `minutes` 2, 4, 8 (base), 16 | the same, from the data side |
-| Number of predictors | `model` envelope-1 (1 channel), attended-8 (16), two-talker (48, base), overt-masked (64) | more parameters, more room to overfit |
-| Null predictors | `truth` attend / attend+mix (base) / all; `null=correlated` vs `null=unrelated` | spurious weights; correlated nulls (the ignored talker, the mixture) are the hard case |
-| Sparsity across bands | `active_bands` 1, 4, 8 (base) | a response in few bands vs all |
-| Response shape | `kernel` sharp, cortical (base), broad | the basis width trades noise for temporal resolution |
+| Noise level | `target_r` 0.05 (base, moderate), 0.02 (heavy), 0.01 (extreme) | how each strategy degrades |
+| Model complexity | `model` envelope-1, attended-8, two-talker (base), overt-masked | selective stopping / unfreeze with more predictors |
+| TRF shape | `kernel` sharp, cortical (base), broad, mixed | basis functions help or hurt by response profile |
 | Noise distribution | `noise` pink (base), heavy-tailed | L1 vs L2 |
+| Predictor structure | `null=correlated`, `null=unrelated`, `dominant=correlated`, `dominant=unrelated` | when unfreeze recovers suppressed predictors |
 
-The simulated predictors are the **real cocktail predictors** (from `dataset/cocktail/bids/derivatives/predictors`), so
-the correlation between envelopes and onsets, between frequency bands, and between the talkers and the mixture is that
-of real speech. Only the response and the noise are simulated. Settings: `reg_parameters.SIM_*`.
+Each case generates `n_subjects` simulated subjects sharing one ground-truth TRF with independent noise,
+topography and small latency/amplitude jitter.
 
-Real-data test cases cover the same axes without ground truth: clean speech (high SNR, few predictors), the diotic,
-dichotic and binaural two-talker conditions (lower SNR, correlated predictors), and the overt/masked model (more,
-collinear predictors). Settings: `reg_parameters.REAL_CASES`.
+## 3. Real-data test cases
 
-## 4. Hypotheses (to be tested, not assumed)
+A binaural cocktail-party EEG dataset, 13 subjects. Reduced for now to the **three most complex model
+configurations** from the plan's five (simpler ones can be added back later):
 
-1. Selective stopping beats stopping all together (`ss0`) when the model contains null or weak predictors, by keeping
-   their weights near zero (lower `null_share`). It may lose when two correlated predictors both respond, because the
-   one that stops first leaves its share to the other.
-2. `unfreeze` helps only when the data are informative enough that more steps find signal (high SNR, much data). At
-   realistic EEG SNR it inflates the TRFs (`gain` > base, lower `ev`). Pilot: on the cocktail data it lowered
-   explained variance in 13/13 subjects in every two-talker condition while r was unchanged (`analysis/unfreeze_test.py`).
-3. A wider basis improves TRF recovery at low SNR and for broad responses, at the cost of latency accuracy for sharp
-   responses.
-4. L1 beats L2 only with heavy-tailed noise.
-5. Smaller steps help with collinear predictors (overt/masked model) at the cost of time.
+- `diotic` with `FULL_BASE` — attended + ignored + mixture envelopes and onsets.
+- `dichotic` with `FULL_BASE` — same model, ear-specific channels.
+- `diotic-overt-masked` with `FULL_MASKED` — overt vs. masked onsets, most complex.
 
-## 5. Outcome measures
+Defined in `reg_parameters.REAL_CASES`.
 
-Simulations (`run_simulations.measures`):
-- **Prediction**: held-out `r` and `ev` (explained variance). Both are needed: the pilot showed they can disagree,
-  because `r` ignores the amplitude of the prediction and `ev` does not.
-- **TRF recovery**: correlation with the true TRF (`trf_r`, and `trf_r_time` on the band-summed time course).
-- **Amplitude bias**: `gain`, the size of the estimate along the true TRF (1 = right size, < 1 shrunk, > 1 inflated).
-- **Error**: `rel_error`, |estimate - truth| / |truth|.
-- **Spurious weights**: `null_share`, share of the TRF energy on predictors with no true response.
-- **Latency**: `latency_error` of the largest peak.
+## 4. Outcome measures
+
+### Simulations (`run_simulations.measures`), ground truth known:
+
+- **TRF recovery**: `trf_r` (correlation of the estimated with the true TRFs), `trf_r_time` (same on the
+  band-summed time course), `trf_r_per_predictor`, `gain` (amplitude along the true TRF), `latency_error`.
+- **Prediction accuracy**: held-out `r` and `ev` (explained variance).
+- **Error**: `rel_error` = |estimate − truth| / |truth|.
+- **Spurious weights**: `null_share` (energy on predictors with no true response).
+- **Sparsity**: fraction of weights left at zero.
 - **Cost**: fit time.
 
-Real data (`run_real.py`, `summarize.py`): held-out `r` and `ev` in the ROI and over all sensors; split-half
-reliability of the group TRFs; and the main analysis' predictor tests repeated with every strategy, to see whether the
-scientific conclusions depend on the strategy.
+### Real data (`run_real.py`, `summarize.py`), ground truth unknown:
 
-Every strategy is fitted to the **same** data (same simulated subjects, same real subjects), so comparisons are paired
-over subjects. All measures use the held-out test partition that no fitting or stopping decision sees.
+- **Prediction accuracy**: held-out `r` and `ev` in the ROI and over all sensors.
+- **TRF reliability**: split-half correlation of the group TRFs across 200 random subject splits.
+- **TRF interpretability** (qualitative): expected auditory components, plausible latencies, scalp topographies.
+- **Convergence check**: do the strategies that recover TRFs best in simulations also give the most reliable
+  and plausible TRFs in the real data?
+- The main analysis's predictor tests repeated with every strategy, to see whether the scientific conclusions
+  depend on the strategy.
+
+Every strategy is fitted to the **same** data (same simulated subjects, same real subjects), so comparisons are
+paired over subjects. All measures use the held-out test partition that no fitting or stopping decision sees.
+
+## 5. Expected findings (from the plan)
+
+1. Selective stopping should help complex models more than simple ones (per-predictor stopping keeps strong
+   predictors from dictating the global stopping point).
+2. The basis function should trade temporal resolution for stability: better TRF recovery in noisy conditions,
+   but blurring of sharp onset peaks at high SNR.
+3. Unfreeze should recover predictors that selective stopping silences too early, particularly with correlated
+   predictors or predictors that differ in strength.
+4. L1 should produce sparser TRFs; this may help when the true response is concentrated but hurt when broad.
+5. No single strategy should dominate across all conditions, making the practical contribution a
+   condition-dependent recommendation.
 
 ## 6. Phases
 
 | Phase | What | Status |
 |---|---|---|
 | 0 | Pilot: `unfreeze` on the cocktail data (`analysis/unfreeze_test.py`) | done |
-| 1 | Simulations: all strategies x all test cases | ready to run (`01_simulations.ipynb`) |
-| 2 | Real cocktail data: all strategies x real test cases, with the predictor tests | ready to run (`02_real_data.ipynb`) |
-| 3 | Linguistic, high-dimensional and sparse predictors (word and phoneme onsets) | needs predictors (see below) |
-| 4 | Interactions: the strategies that matter in phases 1-2, crossed with the properties that matter | after 1-2 |
+| 1 | Simulations: all 13 strategies × all simulation cases | ready to run (`01_simulations.ipynb`) |
+| 2 | Real cocktail data: all strategies × the 3 real cases, with the predictor tests | ready to run (`02_real_data.ipynb`) |
+| 3 | Add back the simpler real-data cases (envelope-only, diotic env+onsets) | after 1–2 |
+| 4 | Interactions: the strategies that matter in phases 1–2, crossed with the properties that matter | after 1–2 |
 | 5 | Write-up | |
-
-**Phase 3 data.** Christian is interested in high-dimensional auditory and linguistic models. The Alice dataset is not on
-the cluster or in BIDS yet (its conversion was not finished), so it is not used now. Two routes: (a) word and phoneme
-onsets for the cocktail stimuli (an earlier version exists in the `Oiggy/build-trf-predictors` repo, from Whisper
-timings with evenly spaced phonemes; these would need forced alignment before use); (b) Alice, once it is converted to
-BIDS and on the cluster. Simulated sparse event predictors can be added to `simulate.py` in the meantime.
 
 ## 7. Known limits
 
-- **Identifiability**: envelopes and onsets of the same talker are correlated (onsets are the envelope's rises), as
-  are neighbouring frequency bands, so different TRFs can predict almost equally well. TRF recovery is therefore below 1
-  even at very high SNR (about 0.6 for 8-band envelope + onset models, 0.9 for a single predictor). This is a property of
-  speech predictors, and the strategies may differ exactly here.
-- **Noise**: pink and heavy-tailed noise, not real EEG. A planned addition is real EEG as noise (EEG recorded during a
-  different stimulus, so it has the spectrum and spatial correlation of EEG but no response to the simulated one).
+- **Identifiability**: envelopes and onsets of the same talker are correlated, as are neighbouring frequency
+  bands, so different TRFs can predict almost equally well. TRF recovery stays below 1 even at very high SNR.
+- **Noise**: pink and heavy-tailed noise, not real EEG. A planned addition is real EEG as noise.
 - **Single source**: the simulated response has one topography; real responses have several.
 
 ## 8. Running it
 
-From VS Code on the Mac, as with the notebooks in `analysis/`. Everything is computed and kept on the cluster; the Mac
-only sends commands over SSH and reads summary files into memory.
+From VS Code on the Mac, as with the notebooks in `analysis/`. Everything is computed and kept on the cluster;
+the Mac only sends commands over SSH and reads summary files into memory.
 
-1. In a Mac terminal, in the repo root: `bash cluster/connect.sh` (one Duo login, stays open 12 hours).
-2. Commit and push your changes (GitHub Desktop). The cluster runs the code on GitHub's `main`; the notebooks refuse to
-   submit while this computer has unpushed changes to the code.
-3. `00_setup.ipynb`: updates the cluster's copy of the repo, builds the study's environment the first time, makes the
-   dataset copy, checks everything on the login node, and shows progress and logs. Submits nothing (except its optional
-   last cell, which starts both stages without waiting).
-4. `01_simulations.ipynb` (phase 1) and `02_real_data.ipynb` (phase 2): Run All. The first code cell,
-   `check_results(stage)`, finds what is missing on the cluster, submits the jobs, waits (printing their state), and then
-   the notebook continues with the results. If the jobs hit their time limit it submits again and continues where they
-   stopped (each fit is saved as it finishes); if a round saves nothing new it stops and shows the end of the log.
+1. `bash cluster/connect.sh` in a Mac terminal (one Duo login, stays open 12 hours).
+2. Commit and push your changes. The cluster runs the code on GitHub's `main`; the notebooks refuse to submit
+   while this computer has unpushed changes.
+3. `00_setup.ipynb`: updates the cluster's copy of the repo, builds the environment the first time, makes the
+   dataset copy, checks everything on the login node, and shows progress and logs.
+4. `01_simulations.ipynb` (phase 1) and `02_real_data.ipynb` (phase 2): Run All. The first cell finds what is
+   missing on the cluster, submits the jobs, waits (printing their state), and continues with the results. If
+   the jobs hit their time limit it submits again and resumes where they stopped (each fit is saved as it
+   finishes).
 
-The jobs take hours (simulations) to a few days (real data). The laptop can be closed at any time: the jobs keep running,
-the cluster emails when they end, and Run All again picks them up (after `bash cluster/connect.sh` if the connection
-closed). The same functions work from a terminal in the repo root:
+The jobs take hours (simulations) to a few days (real data). The same functions work from a terminal:
 
 ```
-python regularization/reg_results.py check              # set up and check the cluster side
+python regularization/reg_results.py check
 python regularization/reg_results.py run simulations    # or: run real   (add --no-wait to submit and return)
-python regularization/reg_results.py status             # progress of both stages and the jobs
-python regularization/reg_results.py log [JOB]          # end of the latest (or a given) job log
+python regularization/reg_results.py status
+python regularization/reg_results.py log [JOB]
 ```
-
-The notebooks also run in the cluster's JupyterHub, from the cluster's copy of the repo (there they use that copy as it
-is, without pulling). By hand on a login node: `bash regularization/cluster/launch.sh check|simulations|real|all`.
 
 Results (on the cluster only): `dataset/cocktail/bids_unfreeze/derivatives/results_regularization/`
 - `simulations/<case>/<strategy>/sub-XX.pickle`, `simulations_summary.pickle`
 - `real/<case>/<strategy>/sub-XX.pickle`, `real_tests/...`, `real_summary.pickle`
-- `requests/<stage>.json`: the jobs last submitted for each stage
 
 ## 9. Files
 
@@ -156,11 +159,11 @@ Results (on the cluster only): `dataset/cocktail/bids_unfreeze/derivatives/resul
 | `run_simulations.py` | fits every strategy to every simulated case and subject; outcome measures |
 | `run_real.py` | fits every strategy to the real cocktail EEG; predictor tests |
 | `summarize.py` | one summary per stage, with paired comparisons against `base` |
-| `reg_results.py` | runs the study on the cluster from the notebooks (check, submit, wait, resume) and reads the results |
-| `00_setup.ipynb`, `01_simulations.ipynb`, `02_real_data.ipynb` | setup and progress; phase 1; phase 2 |
+| `reg_results.py` | runs the study on the cluster from the notebooks (check, submit, wait, resume) |
+| `00_setup.ipynb`, `01_simulations.ipynb`, `02_real_data.ipynb` | setup; phase 1; phase 2 |
 | `analysis_paths.py` | where the study reads and writes on the cluster |
 | `cluster/` | Slurm jobs and `launch.sh` |
 
-It reuses the rest of the repo: the pipeline and predictor definitions (`analysis/experiment.py`,
-`analysis/parameters.py`), the design tables, the side-experiment dataset copy (`cluster/make_unfreeze_root.sh`) and
-environment (`cluster/setup_unfreeze_env.sh`). The main analysis is only imported, never changed or written to.
+It reuses the main analysis's pipeline and predictor definitions (`analysis/experiment.py`,
+`analysis/parameters.py`), design tables, the side-experiment dataset copy, and the same environment. The main
+analysis is only imported, never changed.

@@ -1,59 +1,67 @@
 """Every setting of the regularization study (regularization/README.md): the boosting strategies compared, the
 simulated test cases, the real-data test cases and where results go. Nothing is hard-coded in the scripts or
 notebooks; change it here.
+
+The study follows the research plan (Google Doc: "Regularization Study: Research Plan").
 """
 # --- Fit window and rate (as the main analysis, analysis/parameters.py) ---
 FS = 64                      # Hz
 TSTART, TSTOP = -0.100, 0.400  # s, TRF lags
 
 # --- Boosting strategies ---
-# The reference is the main analysis' setting (analysis/experiment.py BOOSTING_SETTINGS). Each strategy changes one
-# thing from it, so a difference in outcome can be traced to that one change. All are fitted with the same eelbrain
-# build (the boosting/unfreeze branch, environment cocktail-cortical-unfreeze), so no difference comes from versions.
+# The reference ("base") is DEFAULT boosting as the research plan defines it: global stopping, L2 error,
+# delta=0.005, no basis. Each strategy isolates or combines one of boosting's regularization controls, so a
+# difference in outcome can be traced to that one change. The unfreeze family uses the boosting/unfreeze
+# branch (environment cocktail-cortical-unfreeze); all others share that same eelbrain build so no difference
+# comes from versions.
 BASE_STRATEGY = dict(
-    basis=0.050, basis_window='hamming', error='l1', delta=0.005, mindelta=None,
-    selective_stopping=1, unfreeze=0,
+    basis=0, basis_window='hamming', error='l2', delta=0.005, mindelta=None,
+    selective_stopping=0, unfreeze=0,
 )
 STRATEGIES = {
-    'base': {},
-    # when to stop: all predictors together (0), each after 1-3 steps that raise the validation error,
-    # and starting again once all have stopped (unfreeze)
-    'ss0': dict(selective_stopping=0),
-    'ss2': dict(selective_stopping=2),
-    'ss3': dict(selective_stopping=3),
-    'unfreeze': dict(unfreeze=-1),
-    'ss2-unfreeze': dict(selective_stopping=2, unfreeze=-1),
-    # smoothness of the TRF: width of the basis functions (s)
-    'basis0': dict(basis=0),
-    'basis25': dict(basis=0.025),
-    'basis100': dict(basis=0.100),
-    # error function
-    'l2': dict(error='l2'),
-    # step size: fixed smaller or larger steps, or halving the step down to mindelta when no step helps
-    'delta2': dict(delta=0.002),
-    'delta10': dict(delta=0.010),
-    'delta-halving': dict(mindelta=0.0005),
+    'base': {},  # default boosting (global stopping, L2, delta=0.005, no basis)
+    # Basis: 50 ms Hamming temporal smoothing of the kernel
+    'basis50': dict(basis=0.050),
+    # Selective stopping: each predictor stops independently
+    'ss': dict(selective_stopping=1),
+    'ss-basis50': dict(selective_stopping=1, basis=0.050),
+    # L1 error (absolute error instead of squared)
+    'l1': dict(error='l1'),
+    'l1-ss': dict(error='l1', selective_stopping=1),
+    # Step size
+    'delta1': dict(delta=0.001),       # smaller steps, finer-grained fits
+    'delta10': dict(delta=0.010),      # larger steps, faster/coarser
+    'delta-halving': dict(mindelta=0.0005),  # adaptive step size, halves over iterations
+    # Unfreeze family: selective stopping + unfreezing stopped predictors (boosting/unfreeze branch)
+    'unfreeze': dict(selective_stopping=1, unfreeze=-1),
+    'unfreeze-basis50': dict(selective_stopping=1, unfreeze=-1, basis=0.050),
+    'unfreeze-l1': dict(selective_stopping=1, unfreeze=-1, error='l1'),
+    'unfreeze-delta1': dict(selective_stopping=1, unfreeze=-1, delta=0.001),
 }
 
-# Cross-validation, the same for every strategy: 5 contiguous folds, one held out as the test set that no fitting or
-# stopping decision sees (the outcome measures use it only).
+# Cross-validation, the same for every strategy: 5 contiguous folds, one held out as the test set that no
+# fitting or stopping decision sees (the outcome measures use it only).
 SIM_SPLIT = dict(partitions=5, split='time', test=1)
 
 # --- Simulated test cases ---
-# Simulated EEG: real cocktail-party predictors (or, for testing elsewhere, generated ones) convolved with known TRFs,
-# plus noise. Each case changes one property of the data from SIM_BASE; SIM_EXTRA_CASES contrast correlated and
-# unrelated null predictors.
+# Semi-synthetic EEG: real cocktail-party predictors convolved with known TRFs plus 1/f noise with
+# controllable SNR and tail weight. Cases span the four axes named in the research plan:
+#   (1) Noise level (moderate / heavy / extreme)
+#   (2) Model complexity (envelope-only vs. multi-predictor)
+#   (3) TRF shape (sharp onset / broad sustained / mixed)
+#   (4) Predictor structure (balanced vs. one dominant; independent vs. correlated nulls)
+# Each case changes one property of SIM_BASE; SIM_EXTRA_CASES hold the predictor-structure contrasts.
 SIM_BASE = dict(
     minutes=8,            # data per simulated subject (a cocktail two-talker condition has about 8 min)
     n_subjects=13,        # simulated subjects (noise, topography and TRF jitter differ)
     n_sensors=16,
-    target_r=0.05,        # noise ceiling: correlation of each sensor with its noiseless signal
-    model='two-talker',   # predictors in the fitted model (SIM_MODELS)
+    target_r=0.05,        # noise ceiling (moderate noise): correlation of each sensor with its noiseless signal
+    model='two-talker',   # predictors in the fitted model (SIM_MODELS); multi-predictor by default
     truth='attend+mix',   # roles whose predictors carry a true response; the rest are null predictors
-    active_bands=8,       # frequency bands with a true response, per responding predictor
+    active_bands=8,       # frequency bands with a true response, per responding predictor (balanced across bands)
     kernel='cortical',    # TRF shapes (SIM_KERNELS)
     noise='pink',         # 'pink': 1/f noise with a shared component across sensors; 'heavy': the same from
-)                         # heavy-tailed (Student t) innovations, i.e. with occasional large deflections
+)                         # heavy-tailed (Student t) innovations (occasional large deflections)
 SIM_MODELS = {  # role, predictor code
     'envelope-1': [('attend', 'gammatone-1')],
     'attended-8': [('attend', 'gammatone-8'), ('attend', 'gammatone-on-8')],
@@ -69,53 +77,66 @@ SIM_MODELS = {  # role, predictor code
     ],
 }
 SIM_TRUTHS = {'attend': ('attend',), 'attend+mix': ('attend', 'mix'), 'all': ('attend', 'ignore', 'mix')}
+# Sweeps along the plan's first three axes (one change at a time from SIM_BASE).
 SIM_SWEEPS = {
-    'target_r': [0.02, 0.1, 0.2],
-    'minutes': [2, 4, 16],
+    # Axis 1: noise level. Base = moderate (target_r=0.05); heavy=0.02; extreme=0.01.
+    'target_r': [0.02, 0.01],
+    # Axis 2: model complexity. Base = multi-predictor two-talker (6 predictors); add envelope-only and
+    # intermediate attended-only, plus the most complex overt/masked model.
     'model': ['envelope-1', 'attended-8', 'overt-masked'],
-    'truth': ['attend', 'all'],
-    'active_bands': [1, 4],
-    'kernel': ['sharp', 'broad'],
+    # Axis 3: TRF shape. Base = cortical (P1-N1-P2); sharp onset; broad sustained; mixed (broad envelope + sharp onset).
+    'kernel': ['sharp', 'broad', 'mixed'],
+    # Additional: noise tail weight (pink vs. heavy-tailed innovations).
     'noise': ['heavy'],
 }
+# Axis 4: predictor structure (balanced vs. dominant; independent vs. correlated nulls).
 SIM_EXTRA_CASES = {
-    'null=correlated': dict(model='two-talker', truth='attend'),
-    'null=unrelated': dict(model='attended-8+unrelated', truth='attend'),
+    # correlated nulls present (ignored talker and mixture are null but correlated with the attended talker)
+    'null=correlated':  dict(model='two-talker', truth='attend'),
+    # independent nulls present (unrelated speech-like predictors, no correlation with the responding one)
+    'null=unrelated':   dict(model='attended-8+unrelated', truth='attend'),
+    # one dominant band response (response concentrated in a single frequency band) on correlated predictors
+    'dominant=correlated': dict(model='two-talker', truth='attend', active_bands=1),
+    # one dominant band response on independent predictors
+    'dominant=unrelated':  dict(model='attended-8+unrelated', truth='attend', active_bands=1),
 }
-# TRF shapes: components (latency s, width s, amplitude) summed as Gaussians in time; envelope and onset predictors
-# get their own. 'cortical' resembles the P1-N1-P2 of speech TRFs.
+# TRF shapes: components (latency s, width s, amplitude) summed as Gaussians in time; envelope and onset
+# predictors get their own. 'cortical' resembles the P1-N1-P2 of speech TRFs; 'mixed' combines a broad
+# sustained envelope response with a sharp onset response.
 SIM_KERNELS = {
     'cortical': {'envelope': [(0.060, 0.030, 0.6), (0.150, 0.040, -0.4)],
-                 'onset': [(0.050, 0.015, 0.8), (0.100, 0.020, -1.0), (0.180, 0.030, 0.6)]},
-    'sharp': {'envelope': [(0.050, 0.010, 0.8), (0.090, 0.010, -0.8)],
-              'onset': [(0.050, 0.008, 1.0), (0.090, 0.010, -1.0)]},
-    'broad': {'envelope': [(0.120, 0.080, 0.8), (0.300, 0.060, -0.3)],
-              'onset': [(0.100, 0.060, 0.8), (0.250, 0.070, -0.5)]},
+                 'onset':    [(0.050, 0.015, 0.8), (0.100, 0.020, -1.0), (0.180, 0.030, 0.6)]},
+    'sharp':    {'envelope': [(0.050, 0.010, 0.8), (0.090, 0.010, -0.8)],
+                 'onset':    [(0.050, 0.008, 1.0), (0.090, 0.010, -1.0)]},
+    'broad':    {'envelope': [(0.120, 0.080, 0.8), (0.300, 0.060, -0.3)],
+                 'onset':    [(0.100, 0.060, 0.8), (0.250, 0.070, -0.5)]},
+    'mixed':    {'envelope': [(0.120, 0.080, 0.8), (0.300, 0.060, -0.3)],  # broad sustained envelope
+                 'onset':    [(0.050, 0.008, 1.0), (0.090, 0.010, -1.0)]},  # sharp onset
 }
 SIM_ROLE_GAIN = {'attend': 1.0, 'ignore': 0.4, 'mix': 0.6, 'unrelated': 1.0}  # relative size of each role's TRF
 SIM_JITTER = dict(latency=0.008, amplitude=0.2)  # per-subject variation of the TRFs (s, relative SD)
 
 # --- Real-data test cases (the cocktail EEG) ---
-# Conditions that differ in the properties the simulations vary: clean speech (high SNR, few predictors), two-talker
-# conditions (lower SNR, correlated predictors), and the overt/masked model (more, collinear predictors).
+# Reduced to the three most complex model configurations from the plan's five, to produce results faster
+# (the simpler cases can be added later). All three use the main analysis's model definitions.
+#   - diotic / FULL_BASE          : attended + ignored + mixture envelopes and onsets, single channel
+#   - dichotic / FULL_BASE        : same model, ear-specific channels
+#   - diotic-overt-masked / FULL_MASKED : overt vs. masked onsets, most complex
 REAL_CASES = {
-    'clean': ('clean', 'FULL_CLEAN'),
-    'diotic': ('diotic', 'FULL_BASE'),
-    'dichotic': ('dichotic', 'FULL_BASE'),
-    'binaural': ('binaural', 'FULL_BASE'),
-    'diotic-overt-masked': ('diotic', 'FULL_MASKED'),
+    'diotic':              ('diotic',  'FULL_BASE'),
+    'dichotic':            ('dichotic', 'FULL_BASE'),
+    'diotic-overt-masked': ('diotic',  'FULL_MASKED'),
 }  # name: (epoch, model name in analysis/parameters.py)
 REAL_PARTITIONS = -5  # as the main analysis (PARTITIONS): data concatenated, then 5 folds
 
 # --- Where things go (on the cluster; nothing is saved on a local computer) ---
 RESULTS_FOLDER = 'results_regularization'  # under <dataset copy>/derivatives/
 
-# Predictor tests repeated with every strategy on the real data: does the choice of strategy change the scientific
-# conclusion? Each is the unique contribution of one predictor to the case's model (as the main notebooks test it),
-# in the ROI with TFCE. (kind, role): kind is 'envelope', 'onset', 'overt' or 'masked'.
+# Predictor tests repeated with every strategy on the real data: does the choice of strategy change the
+# scientific conclusion? Each is the unique contribution of one predictor to the case's model (as the main
+# notebooks test it), in the ROI with TFCE. (kind, role): kind is 'envelope', 'onset', 'overt' or 'masked'.
 REAL_TESTS = {
-    'FULL_CLEAN': [('onset', 'attend'), ('envelope', 'attend')],
-    'FULL_BASE': [('onset', 'attend'), ('onset', 'ignore'), ('envelope', 'attend'), ('envelope', 'ignore')],
+    'FULL_BASE':   [('onset', 'attend'), ('onset', 'ignore'), ('envelope', 'attend'), ('envelope', 'ignore')],
     'FULL_MASKED': [('overt', 'attend'), ('masked', 'attend'), ('overt', 'ignore'), ('masked', 'ignore')],
 }
 REAL_SPLIT_HALVES = 200  # random splits of the subjects for the split-half reliability of the group TRFs

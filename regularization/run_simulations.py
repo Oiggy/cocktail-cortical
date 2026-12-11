@@ -72,6 +72,7 @@ def measures(res, est: list[np.ndarray], true: list[np.ndarray], times: np.ndarr
     gain: amplitude of the estimate along the true TRF (1 = right size, <1 shrunk, >1 inflated).
     rel_error: |estimate - truth| / |truth|, all predictors.
     null_share: share of the estimate's energy on predictors with no true response (spurious weights).
+    sparsity: fraction of weights left at zero across all predictors (research plan's sparsity measure).
     trf_r_time, gain_time: as trf_r and gain on the TRFs summed over frequency bands (the time course usually
     interpreted), which neighbouring bands' correlation does not blur.
     latency_error: |latency of the estimated - the true largest peak| (s), on the time course averaged over sensors
@@ -102,6 +103,7 @@ def measures(res, est: list[np.ndarray], true: list[np.ndarray], times: np.ndarr
         'gain': float(e_resp @ t_resp / (t_resp @ t_resp)),
         'rel_error': float(np.linalg.norm(e_all - t_all) / np.linalg.norm(t_all)),
         'null_share': float(null_energy / energy) if energy > 0 else 0.0,
+        'sparsity': float(np.mean(np.abs(e_all) < 1e-12)),
         'trf_r_time': float(np.corrcoef(e_time, t_time)[0, 1]) if np.any(e_time) else 0.0,
         'gain_time': float(e_time @ t_time / (t_time @ t_time)),
         'trf_r_per_predictor': [float(np.corrcoef(e.ravel(), t.ravel())[0, 1]) if np.any(t) and np.any(e) else np.nan
