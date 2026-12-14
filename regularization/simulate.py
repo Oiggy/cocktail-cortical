@@ -240,10 +240,14 @@ def _build_real_noise_pool(epoch: str) -> np.ndarray:
     for subject in e.iter('subject'):
         # Preprocessed epochs at our analysis rate; baseline left as the pipeline sets it.
         ds = e.load_epochs(subject=subject, epoch=epoch, samplingrate=P.FS)
-        y = ds['eeg']  # NDVar: usually (case, sensor, time)
-        if y.has_case:
-            y = concatenate(y)
-        chunks.append(y.get_data(('sensor', 'time')))
+        y = ds['eeg']  # NDVar with 'case' dim, or a Datalist of per-trial NDVars
+        if isinstance(y, NDVar):
+            if y.has_case:
+                y = concatenate(y)
+            chunks.append(y.get_data(('sensor', 'time')))
+        else:  # Datalist (one NDVar per trial): concatenate the list
+            y = concatenate(list(y))
+            chunks.append(y.get_data(('sensor', 'time')))
     pool = np.concatenate(chunks, axis=1)       # (n_sensors_real, total_time)
     pool = pool[:, ::-1].copy()                 # time-reverse: decorrelates with our predictors
     pool -= pool.mean(axis=1, keepdims=True)    # per-sensor centering
