@@ -8,7 +8,7 @@
 #   bash regularization/cluster/launch.sh summary-simulations   # only the summary (or summary-real)
 # Checks on this node first (environment, inputs; nothing is fitted), so a problem shows
 # here, then submits the jobs; the laptop can then be switched off. Slurm emails when
-# each job ends. Results: dataset/cocktail/bids_unfreeze/derivatives/results_regularization/
+# each job ends. Results: dataset/cocktail/bids_unfreeze/derivatives/results_regularization_factorial/
 set -euo pipefail
 STAGE="${1:-all}"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

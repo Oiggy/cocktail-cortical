@@ -1,4 +1,4 @@
-"""Collect the saved fits into one table per stage, with each strategy compared with the base strategy on the same data
+"""Collect the saved fits into one table per stage, with each strategy compared with the reference strategy (P.BASE_NAME) on the same data
 (paired over subjects). Run on the cluster after the fits (regularization/cluster/ submits it after them); the notebooks
 read only the summary files.
 
@@ -25,21 +25,23 @@ REAL_MEASURES = ['r_roi', 'ev_roi', 'r_all', 'ev_all', 'seconds']
 
 
 def collect(folder: Path, measures: list[str]) -> pd.DataFrame:
-    "One row per fit: case, strategy, subject and the measures"
+    """One row per fit: case, strategy, the strategy's factor levels (stopping, error, basis: for the factorial
+    analysis), subject and the measures"""
     rows = []
     for path in sorted(folder.glob('*/*/sub-*.pickle')):
         result = pickle.loads(path.read_bytes())
-        rows.append({'case': result['case'], 'strategy': result['strategy'], 'subject': result['subject'],
+        rows.append({'case': result['case'], 'strategy': result['strategy'],
+                     **P.STRATEGY_FACTORS.get(result['strategy'], {}), 'subject': result['subject'],
                      **{m: result[m] for m in measures if m in result}})
     return pd.DataFrame(rows)
 
 
 def compare(fits: pd.DataFrame, measures: list[str]) -> pd.DataFrame:
-    """Per case and strategy: mean and SEM of each measure, and the paired difference from the base strategy on the
+    """Per case and strategy: mean and SEM of each measure, and the paired difference from the reference strategy (P.BASE_NAME) on the
     same subjects (t-test, two-sided)."""
     rows = []
     for case, by_case in fits.groupby('case'):
-        base = by_case[by_case.strategy == 'base'].set_index('subject')
+        base = by_case[by_case.strategy == P.BASE_NAME].set_index('subject')
         for strategy, by_strategy in by_case.groupby('strategy'):
             this = by_strategy.set_index('subject')
             row = {'case': case, 'strategy': strategy, 'n': len(this)}
@@ -49,7 +51,7 @@ def compare(fits: pd.DataFrame, measures: list[str]) -> pd.DataFrame:
                 row[m] = this[m].mean()
                 row[f'{m}_sem'] = this[m].sem()
                 common = this.index.intersection(base.index)
-                if strategy != 'base' and len(common) > 2:
+                if strategy != P.BASE_NAME and len(common) > 2:
                     diff = this.loc[common, m] - base.loc[common, m]
                     row[f'{m}_diff'] = diff.mean()
                     row[f'{m}_p'] = stats.ttest_1samp(diff, 0).pvalue if diff.std() > 0 else np.nan

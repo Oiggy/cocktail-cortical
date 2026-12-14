@@ -9,34 +9,39 @@ FS = 64                      # Hz
 TSTART, TSTOP = -0.100, 0.400  # s, TRF lags
 
 # --- Boosting strategies ---
-# The reference ("base") is DEFAULT boosting as the research plan defines it: global stopping, L2 error,
-# delta=0.005, no basis. Each strategy isolates or combines one of boosting's regularization controls, so a
-# difference in outcome can be traced to that one change. The unfreeze family uses the boosting/unfreeze
-# branch (environment cocktail-cortical-unfreeze); all others share that same eelbrain build so no difference
-# comes from versions.
+# Full factorial design (Montgomery, Design and Analysis of Experiments): 3 x 2 x 2 = 12 strategies, every
+# combination of three regularization controls, agreed with Christian Brodbeck on 2026-12-14.
+#   Stopping: global (all predictors stop together) / selective (each predictor stops on its own) /
+#             selective + unfreeze (stopped predictors may start again; needs selective stopping)
+#   Error:    L2 (squared) / L1 (absolute)
+#   Basis:    off / 50 ms Hamming (temporal smoothing of the kernel)
+# Each control is switched on and off with the others held the same, so its effect can be read on its own
+# (one change from the reference) and averaged over the others (main effect), and interactions can be tested.
+# Step size is fixed (delta=0.005, no halving) for every strategy. All strategies use the same eelbrain build
+# (boosting/unfreeze branch, environment cocktail-cortical-unfreeze) so no difference comes from versions.
 BASE_STRATEGY = dict(
     basis=0, basis_window='hamming', error='l2', delta=0.005, mindelta=None,
     selective_stopping=0, unfreeze=0,
 )
-STRATEGIES = {
-    'base': {},  # default boosting (global stopping, L2, delta=0.005, no basis)
-    # Basis: 50 ms Hamming temporal smoothing of the kernel
-    'basis50': dict(basis=0.050),
-    # Selective stopping: each predictor stops independently
-    'ss': dict(selective_stopping=1),
-    'ss-basis50': dict(selective_stopping=1, basis=0.050),
-    # L1 error (absolute error instead of squared)
-    'l1': dict(error='l1'),
-    'l1-ss': dict(error='l1', selective_stopping=1),
-    # Step size
-    'delta1': dict(delta=0.001),       # smaller steps, finer-grained fits
-    'delta10': dict(delta=0.010),      # larger steps, faster/coarser
-    'delta-halving': dict(mindelta=0.0005),  # adaptive step size, halves over iterations
-    # Unfreeze family: selective stopping + unfreezing stopped predictors (boosting/unfreeze branch)
+STOPPING = {
+    'global':   dict(selective_stopping=0, unfreeze=0),
+    'ss':       dict(selective_stopping=1, unfreeze=0),
     'unfreeze': dict(selective_stopping=1, unfreeze=-1),
-    'unfreeze-basis50': dict(selective_stopping=1, unfreeze=-1, basis=0.050),
-    'unfreeze-l1': dict(selective_stopping=1, unfreeze=-1, error='l1'),
-    'unfreeze-delta1': dict(selective_stopping=1, unfreeze=-1, delta=0.001),
+}
+ERROR = {'l2': dict(error='l2'), 'l1': dict(error='l1')}
+BASIS = {'': dict(basis=0), '-basis': dict(basis=0.050)}
+# name: the settings that differ from BASE_STRATEGY, e.g. 'ss-l1-basis'
+STRATEGIES = {
+    f'{stopping}-{error}{basis}': {**STOPPING[stopping], **ERROR[error], **BASIS[basis]}
+    for stopping in STOPPING for error in ERROR for basis in BASIS
+}
+# The reference strategy: default boosting as the research plan defines it (global stopping, L2, no basis).
+# Every paired comparison and "difference from reference" is against it.
+BASE_NAME = 'global-l2'
+# The factor levels of each strategy, for the factorial analysis (main effects and interactions)
+STRATEGY_FACTORS = {
+    f'{stopping}-{error}{basis}': dict(stopping=stopping, error=error, basis='on' if basis else 'off')
+    for stopping in STOPPING for error in ERROR for basis in BASIS
 }
 
 # Cross-validation, the same for every strategy: 5 contiguous folds, one held out as the test set that no
@@ -89,7 +94,7 @@ SIM_SWEEPS = {
     'model': ['envelope-1', 'attended-8', 'overt-masked'],
     # Axis 3: TRF shape. Base = cortical (P1-N1-P2); sharp onset; broad sustained; mixed (broad envelope + sharp onset);
     # 'real' uses a template fit on real EEG (Das et al. 2020 Dataset III) instead of hand-designed Gaussians -- only
-    # available after phase 2 (02_real_data.ipynb) has produced the real-data base-strategy fits it reads.
+    # available after phase 2 (02_real_data.ipynb) has produced the real-data reference-strategy (BASE_NAME) fits it reads.
     'kernel': ['sharp', 'broad', 'mixed', 'real'],
     # Additional: noise type (pink vs. heavy-tailed innovations vs. real EEG as noise).
     # 'real' uses real cocktail-cortical EEG, time-reversed, as additive noise instead of a synthetic
@@ -138,7 +143,8 @@ REAL_CASES = {
 REAL_PARTITIONS = -5  # as the main analysis (PARTITIONS): data concatenated, then 5 folds
 
 # --- Where things go (on the cluster; nothing is saved on a local computer) ---
-RESULTS_FOLDER = 'results_regularization'  # under <dataset copy>/derivatives/
+RESULTS_FOLDER = 'results_regularization_factorial'  # under <dataset copy>/derivatives/; the factorial design's results.
+# The earlier 13-strategy results stay untouched in derivatives/results_regularization.
 
 # Predictor tests repeated with every strategy on the real data: does the choice of strategy change the
 # scientific conclusion? Each is the unique contribution of one predictor to the case's model (as the main

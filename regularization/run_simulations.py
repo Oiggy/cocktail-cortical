@@ -4,7 +4,7 @@ saved as soon as it is done, so a resubmitted task only does what is missing.
 
     python regularization/run_simulations.py --case-index 0        # one case (Slurm array task)
     python regularization/run_simulations.py --list                 # the cases and their index
-    python regularization/run_simulations.py --generated --out DIR --case base --subjects 2 --strategies base unfreeze
+    python regularization/run_simulations.py --generated --out DIR --case base --subjects 2 --strategies global-l2 unfreeze-l2
                                                                       # anywhere, with generated predictors (testing)
 """
 from __future__ import annotations

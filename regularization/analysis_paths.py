@@ -3,7 +3,7 @@
 
 - predictors: read from the main dataset (bids/derivatives/predictors), never written.
 - everything written goes into the side-experiment copy of the dataset (bids_unfreeze, made by
-  cluster/make_unfreeze_root.sh), under derivatives/results_regularization, so the main analysis is never touched.
+  cluster/make_unfreeze_root.sh), under derivatives/<reg_parameters.RESULTS_FOLDER>, so the main analysis is never touched.
 """
 import os
 from pathlib import Path

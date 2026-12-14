@@ -161,13 +161,13 @@ def true_trf(role: str, code: str, case: dict, n_bands: int, rng: np.random.Gene
 # --- Real-fit TRF template (Das et al. 2020 NeuroImage, "Dataset III" recipe, step 2) ---
 #
 # Instead of hand-designed Gaussian components, derive the true TRF from a real-EEG fit:
-# group-average the ROI-mean TRF across subjects from the diotic / base-strategy results
+# group-average the ROI-mean TRF across subjects from the diotic / reference-strategy (P.BASE_NAME) results
 # that phase 2 already produced. Cached per process.
 _REAL_TRF_TEMPLATES_CACHE: dict[str, np.ndarray] = {}
 
 
 def _real_trf_templates() -> dict[str, np.ndarray]:
-    """Group-average the ROI-mean TRF from the real-data base-strategy fits (diotic case,
+    """Group-average the ROI-mean TRF from the real-data reference-strategy (P.BASE_NAME) fits (diotic case,
     FULL_BASE model: attended gammatone-8 envelope and onset) and return a dict
     {'envelope': (bands, lags), 'onset': (bands, lags)} aligned to the simulation's lag grid
     and peak-normalised to 1."""
@@ -176,7 +176,7 @@ def _real_trf_templates() -> dict[str, np.ndarray]:
         return _REAL_TRF_TEMPLATES_CACHE
     import pickle
     from analysis_paths import dataset_copy
-    folder = dataset_copy() / 'derivatives' / P.RESULTS_FOLDER / 'real' / 'diotic' / 'base'
+    folder = dataset_copy() / 'derivatives' / P.RESULTS_FOLDER / 'real' / 'diotic' / P.BASE_NAME
     paths = sorted(folder.glob('sub-*.pickle'))
     if not paths:
         raise RuntimeError(

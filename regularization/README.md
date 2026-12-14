@@ -14,29 +14,53 @@ Two halves:
 
 Goal: a practical, condition-dependent guide for choosing regularization settings.
 
-## 1. Regularization strategies (13)
+## 1. Regularization strategies (12): a full factorial design
 
-Defined in `reg_parameters.STRATEGIES`. `base` is default boosting as the plan defines it; every other strategy
-is a one-step change from it, so a difference in outcome can be traced to that change.
+Defined in `reg_parameters.STRATEGIES`. Agreed with Christian Brodbeck on 2026-12-14: three regularization
+controls, tested on their own and in every combination (full factorial design, 3 x 2 x 2 = 12 strategies).
 
-| Strategy | What it tests |
-|---|---|
-| `base` | Default boosting (global stopping, L2, delta=0.005, no basis) |
-| `basis50` | 50 ms Hamming basis (temporal smoothing of the kernel) |
-| `ss` | Selective stopping (each predictor stops independently) |
-| `ss-basis50` | Selective stopping + basis |
-| `l1` | L1 error (absolute instead of squared) |
-| `l1-ss` | L1 + selective stopping |
-| `delta1` | Smaller step size (0.001), finer-grained fits |
-| `delta10` | Larger step size (0.010), faster/coarser |
-| `delta-halving` | Adaptive step size that halves over iterations |
-| `unfreeze` | Selective stopping + unfreezing stopped predictors |
-| `unfreeze-basis50` | Unfreeze + basis |
-| `unfreeze-l1` | Unfreeze + L1 |
-| `unfreeze-delta1` | Unfreeze + small step size |
+| Factor | Levels | What it does |
+|---|---|---|
+| Stopping | `global` / `ss` / `unfreeze` | global: all predictors stop together; selective (`ss`): each predictor stops on its own; `unfreeze`: selective stopping, and stopped predictors may start again |
+| Error | `l2` / `l1` | squared error vs absolute error (less pulled by outliers) |
+| Basis | off / `-basis` | no smoothing vs a 50 ms Hamming basis (temporal smoothing of the TRF) |
+
+Fixed for every strategy: step size `delta=0.005`, no step halving, the same cross-validation split.
+
+| # | Strategy | Stopping | Error | Basis |
+|---|---|---|---|---|
+| 1 | `global-l2` (reference) | global | L2 | off |
+| 2 | `global-l2-basis` | global | L2 | 50 ms |
+| 3 | `global-l1` | global | L1 | off |
+| 4 | `global-l1-basis` | global | L1 | 50 ms |
+| 5 | `ss-l2` | selective | L2 | off |
+| 6 | `ss-l2-basis` | selective | L2 | 50 ms |
+| 7 | `ss-l1` | selective | L1 | off |
+| 8 | `ss-l1-basis` | selective | L1 | 50 ms |
+| 9 | `unfreeze-l2` | selective + unfreeze | L2 | off |
+| 10 | `unfreeze-l2-basis` | selective + unfreeze | L2 | 50 ms |
+| 11 | `unfreeze-l1` | selective + unfreeze | L1 | off |
+| 12 | `unfreeze-l1-basis` | selective + unfreeze | L1 | 50 ms |
+
+The reference `global-l2` (`reg_parameters.BASE_NAME`) is default boosting as the plan defines it. What the
+design shows:
+
+- **Each setting on its own** (one change from the reference): selective vs global stopping = 5 vs 1; L1 vs
+  L2 = 3 vs 1; basis on vs off = 2 vs 1; unfreeze vs no unfreeze = 9 vs 5 (unfreeze needs selective stopping).
+- **Each setting averaged over the others** (main effect): every setting is switched on and off with the others
+  held the same, for example selective vs global stopping in the pairs 5/1, 6/2, 7/3 and 8/4.
+- **Interactions**: whether one setting's effect depends on another, e.g. whether unfreeze helps more with L1.
+
+Analysis: a mixed-effects model per outcome, `outcome ~ stopping * error * basis + (1 | subject)` (main effects
+and interactions), a Friedman test with post-hoc comparisons to rank the strategies across simulation cases
+(Demšar 2006, JMLR), and an ablation view from the full combination. The summary tables carry the factor
+levels of each fit (`stopping`, `error`, `basis` columns) for this.
 
 The unfreeze strategies use the `boosting/unfreeze` branch of eelbrain. All strategies are fitted with the same
 eelbrain build (environment `cocktail-cortical-unfreeze`), so no difference comes from software versions.
+
+Results go to `derivatives/results_regularization_factorial`; the earlier 13-strategy results (which also
+varied step size) stay untouched in `derivatives/results_regularization`.
 
 ## 2. Simulated test cases
 
@@ -109,7 +133,7 @@ paired over subjects. All measures use the held-out test partition that no fitti
 | Phase | What | Status |
 |---|---|---|
 | 0 | Pilot: `unfreeze` on the cocktail data (`analysis/unfreeze_test.py`) | done |
-| 1 | Simulations: all 13 strategies × all simulation cases | ready to run (`01_simulations.ipynb`) |
+| 1 | Simulations: all 12 strategies × all simulation cases | ready to run (`01_simulations.ipynb`) |
 | 2 | Real cocktail data: all strategies × the 3 real cases, with the predictor tests | ready to run (`02_real_data.ipynb`) |
 | 3 | Add back the simpler real-data cases (envelope-only, diotic env+onsets) | after 1–2 |
 | 4 | Interactions: the strategies that matter in phases 1–2, crossed with the properties that matter | after 1–2 |
@@ -146,7 +170,7 @@ python regularization/reg_results.py status
 python regularization/reg_results.py log [JOB]
 ```
 
-Results (on the cluster only): `dataset/cocktail/bids_unfreeze/derivatives/results_regularization/`
+Results (on the cluster only): `dataset/cocktail/bids_unfreeze/derivatives/results_regularization_factorial/`
 - `simulations/<case>/<strategy>/sub-XX.pickle`, `simulations_summary.pickle`
 - `real/<case>/<strategy>/sub-XX.pickle`, `real_tests/...`, `real_summary.pickle`
 
@@ -158,7 +182,7 @@ Results (on the cluster only): `dataset/cocktail/bids_unfreeze/derivatives/resul
 | `simulate.py` | simulated EEG from the cocktail predictors and known TRFs |
 | `run_simulations.py` | fits every strategy to every simulated case and subject; outcome measures |
 | `run_real.py` | fits every strategy to the real cocktail EEG; predictor tests |
-| `summarize.py` | one summary per stage, with paired comparisons against `base` |
+| `summarize.py` | one summary per stage, with paired comparisons against the reference `global-l2` |
 | `reg_results.py` | runs the study on the cluster from the notebooks (check, submit, wait, resume) |
 | `00_setup.ipynb`, `01_simulations.ipynb`, `02_real_data.ipynb` | setup; phase 1; phase 2 |
 | `analysis_paths.py` | where the study reads and writes on the cluster |
