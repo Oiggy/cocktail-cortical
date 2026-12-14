@@ -33,6 +33,9 @@ dependencies:
   - ipywidgets
   - jupytext
   - seaborn
+  # mixed-effects models for the regularization study's factorial design
+  # (regularization/reg_stats.py, used by its notebooks)
+  - statsmodels
   - pip:
       # eelbrain's gammatone_bank() needs this at runtime; it's an
       # optional dependency eelbrain doesn't install for you, and it

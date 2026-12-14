@@ -54,7 +54,8 @@ design shows:
 Analysis: a mixed-effects model per outcome, `outcome ~ stopping * error * basis + (1 | subject)` (main effects
 and interactions), a Friedman test with post-hoc comparisons to rank the strategies across simulation cases
 (Demšar 2006, JMLR), and an ablation view from the full combination. The summary tables carry the factor
-levels of each fit (`stopping`, `error`, `basis` columns) for this.
+levels of each fit (`stopping`, `error`, `basis` columns) for this; `reg_stats.py` computes the statistics and
+both notebooks show them (section "Statistics for the factorial design").
 
 The unfreeze strategies use the `boosting/unfreeze` branch of eelbrain. All strategies are fitted with the same
 eelbrain build (environment `cocktail-cortical-unfreeze`), so no difference comes from software versions.
@@ -183,6 +184,7 @@ Results (on the cluster only): `dataset/cocktail/bids_unfreeze/derivatives/resul
 | `run_simulations.py` | fits every strategy to every simulated case and subject; outcome measures |
 | `run_real.py` | fits every strategy to the real cocktail EEG; predictor tests |
 | `summarize.py` | one summary per stage, with paired comparisons against the reference `global-l2` |
+| `reg_stats.py` | statistics for the factorial design, used by both notebooks: each setting on its own, the mixed-effects model, the Friedman test |
 | `reg_results.py` | runs the study on the cluster from the notebooks (check, submit, wait, resume) |
 | `00_setup.ipynb`, `01_simulations.ipynb`, `02_real_data.ipynb` | setup; phase 1; phase 2 |
 | `analysis_paths.py` | where the study reads and writes on the cluster |
