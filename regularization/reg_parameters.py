@@ -87,8 +87,10 @@ SIM_SWEEPS = {
     # Axis 2: model complexity. Base = multi-predictor two-talker (6 predictors); add envelope-only and
     # intermediate attended-only, plus the most complex overt/masked model.
     'model': ['envelope-1', 'attended-8', 'overt-masked'],
-    # Axis 3: TRF shape. Base = cortical (P1-N1-P2); sharp onset; broad sustained; mixed (broad envelope + sharp onset).
-    'kernel': ['sharp', 'broad', 'mixed'],
+    # Axis 3: TRF shape. Base = cortical (P1-N1-P2); sharp onset; broad sustained; mixed (broad envelope + sharp onset);
+    # 'real' uses a template fit on real EEG (Das et al. 2020 Dataset III) instead of hand-designed Gaussians -- only
+    # available after phase 2 (02_real_data.ipynb) has produced the real-data base-strategy fits it reads.
+    'kernel': ['sharp', 'broad', 'mixed', 'real'],
     # Additional: noise type (pink vs. heavy-tailed innovations vs. real EEG as noise).
     # 'real' uses real cocktail-cortical EEG, time-reversed, as additive noise instead of a synthetic
     # process -- preserves real EEG artifacts (blinks, muscle, drift, line noise, cross-sensor

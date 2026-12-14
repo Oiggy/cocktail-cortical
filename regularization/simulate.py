@@ -127,17 +127,27 @@ def lags() -> UTS:
 
 def true_trf(role: str, code: str, case: dict, n_bands: int, rng: np.random.Generator) -> np.ndarray:
     """The true TRF of one predictor, (bands, lags); zero for null predictors and for inactive bands. Jittered per
-    subject in latency and amplitude."""
+    subject in latency and amplitude. case['kernel']='real' uses a template derived from a real-EEG fit (Das et
+    al. 2020 NeuroImage, Dataset III) instead of hand-designed Gaussians."""
     time = lags().times
     kernel = np.zeros((n_bands, len(time)))
     if role not in P.SIM_TRUTHS[case['truth']]:
         return kernel
     kind = 'onset' if '-on' in code else 'envelope'
     jitter_t = rng.normal(0, P.SIM_JITTER['latency'])
-    shape = np.zeros(len(time))
-    for latency, width, amplitude in P.SIM_KERNELS[case['kernel']][kind]:
-        shape += amplitude * np.exp(-0.5 * ((time - latency - jitter_t) / width) ** 2)
-    shape *= P.SIM_ROLE_GAIN[role] * (1 + rng.normal(0, P.SIM_JITTER['amplitude']))
+    if case['kernel'] == 'real':
+        template = _real_trf_templates().get(kind)  # (bands_tpl, lags)
+        if template is None:
+            raise RuntimeError(f"no real-fit TRF template for kind={kind!r}; see simulate._real_trf_templates")
+        # Latency jitter via linear interpolation along the lag axis.
+        shaped = np.vstack([np.interp(time, time + jitter_t, template[b]) for b in range(template.shape[0])])
+        shaped *= P.SIM_ROLE_GAIN[role] * (1 + rng.normal(0, P.SIM_JITTER['amplitude']))
+        shape = shaped.mean(0)  # band-averaged time course, fed through the usual banding logic
+    else:
+        shape = np.zeros(len(time))
+        for latency, width, amplitude in P.SIM_KERNELS[case['kernel']][kind]:
+            shape += amplitude * np.exp(-0.5 * ((time - latency - jitter_t) / width) ** 2)
+        shape *= P.SIM_ROLE_GAIN[role] * (1 + rng.normal(0, P.SIM_JITTER['amplitude']))
     if n_bands == 1:
         return shape[None, :]
     active = case['active_bands']
@@ -146,6 +156,46 @@ def true_trf(role: str, code: str, case: dict, n_bands: int, rng: np.random.Gene
     order = np.argsort(np.abs(np.arange(n_bands) - centre + 0.5))  # bands nearest the middle first
     weights[order[:active]] = np.hanning(active + 2)[1:-1] if active > 1 else 1
     return weights[:, None] * shape[None, :]
+
+
+# --- Real-fit TRF template (Das et al. 2020 NeuroImage, "Dataset III" recipe, step 2) ---
+#
+# Instead of hand-designed Gaussian components, derive the true TRF from a real-EEG fit:
+# group-average the ROI-mean TRF across subjects from the diotic / base-strategy results
+# that phase 2 already produced. Cached per process.
+_REAL_TRF_TEMPLATES_CACHE: dict[str, np.ndarray] = {}
+
+
+def _real_trf_templates() -> dict[str, np.ndarray]:
+    """Group-average the ROI-mean TRF from the real-data base-strategy fits (diotic case,
+    FULL_BASE model: attended gammatone-8 envelope and onset) and return a dict
+    {'envelope': (bands, lags), 'onset': (bands, lags)} aligned to the simulation's lag grid
+    and peak-normalised to 1."""
+    global _REAL_TRF_TEMPLATES_CACHE
+    if _REAL_TRF_TEMPLATES_CACHE:
+        return _REAL_TRF_TEMPLATES_CACHE
+    import pickle
+    from analysis_paths import dataset_copy
+    folder = dataset_copy() / 'derivatives' / P.RESULTS_FOLDER / 'real' / 'diotic' / 'base'
+    paths = sorted(folder.glob('sub-*.pickle'))
+    if not paths:
+        raise RuntimeError(
+            f"no real-data fits at {folder}: run 02_real_data.ipynb first, or change the source case")
+    fits = [pickle.loads(p.read_bytes()) for p in paths]
+    out = {}
+    for kind, predictor in [('envelope', 'gammatone_8'), ('onset', 'gammatone_on_8')]:
+        trfs = np.stack([f['trf_roi'][predictor] for f in fits])  # (subjects, bands, lags) or (subjects, lags)
+        mean = trfs.mean(axis=0)                                  # (bands, lags) or (lags,)
+        times = fits[0]['trf_time'][predictor]                    # lag axis used by the fit
+        sim_time = lags().times
+        if mean.ndim == 1:
+            resampled = np.interp(sim_time, times, mean)[None, :]
+        else:
+            resampled = np.vstack([np.interp(sim_time, times, mean[b]) for b in range(mean.shape[0])])
+        resampled /= np.abs(resampled).max() + 1e-12              # peak-normalise to 1
+        out[kind] = resampled
+    _REAL_TRF_TEMPLATES_CACHE = out
+    return out
 
 
 # --- EEG ---
