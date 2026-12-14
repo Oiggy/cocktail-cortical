@@ -198,6 +198,8 @@ def _convolve(x: np.ndarray, h: np.ndarray) -> np.ndarray:
 
 def _noise(case: dict, n_time: int, rng: np.random.Generator) -> np.ndarray:
     n_sensors = case['n_sensors']
+    if case['noise'] == 'real':  # real cocktail EEG, time-reversed (Das et al. 2020 NeuroImage, Dataset III)
+        return _real_noise(case, n_time, rng)
     if case['noise'] == 'pink':
         white = rng.standard_normal((n_sensors + 1, n_time))
     elif case['noise'] == 'heavy':  # occasional large deflections, as from artifacts (Student t, 3 df)
@@ -209,3 +211,62 @@ def _noise(case: dict, n_time: int, rng: np.random.Generator) -> np.ndarray:
     freqs[0] = freqs[1]
     pink = np.fft.irfft(spectrum / np.sqrt(freqs), n_time, axis=1)
     return pink[:-1] + 0.5 * pink[-1:]  # independent per sensor plus a shared component
+
+
+# --- Real-EEG-as-noise (Das et al. 2020 NeuroImage, "Dataset III" recipe) ---
+#
+# Instead of a synthetic noise process (pink or heavy-tailed), use real cocktail-cortical EEG
+# as the additive noise, reversed in time so that any real response to the stimulus it was
+# recorded with cannot align with the simulated predictors. The pool is built once per process
+# (cached); each simulated subject gets a different random slice and a different random subset
+# of real sensors, so no two simulated subjects share the same noise.
+#
+# Which epoch's EEG is used is set by case.get('noise_epoch', 'clean'). 'clean' (single clean
+# speech, not the two-talker stimuli our predictors are built from) is the safest default --
+# its response structure is least likely to align with the simulated two-talker predictors
+# even before the time-reversal.
+_REAL_NOISE_POOL: dict[str, np.ndarray] = {}
+
+
+def _build_real_noise_pool(epoch: str) -> np.ndarray:
+    """Load preprocessed EEG from every subject for one epoch, concatenate, reverse in time,
+    z-score per sensor. Returns an array (sensor, total_time) ready to be sliced."""
+    from analysis_paths import dataset_copy, import_analysis
+    ex, A = import_analysis()
+    root = dataset_copy()
+    # Build a bare BinauralCocktail pipeline at the dataset copy, like run_real.py does.
+    e = ex.BinauralCocktail(str(root))
+    chunks: list[np.ndarray] = []
+    for subject in e.iter('subject'):
+        # Preprocessed epochs at our analysis rate; baseline left as the pipeline sets it.
+        ds = e.load_epochs(subject=subject, epoch=epoch, samplingrate=P.FS)
+        y = ds['eeg']  # NDVar: usually (case, sensor, time)
+        if y.has_case:
+            y = concatenate(y)
+        chunks.append(y.get_data(('sensor', 'time')))
+    pool = np.concatenate(chunks, axis=1)       # (n_sensors_real, total_time)
+    pool = pool[:, ::-1].copy()                 # time-reverse: decorrelates with our predictors
+    pool -= pool.mean(axis=1, keepdims=True)    # per-sensor centering
+    pool /= pool.std(axis=1, keepdims=True) + 1e-12  # per-sensor z-score
+    return np.ascontiguousarray(pool, dtype=np.float32)
+
+
+def _real_noise(case: dict, n_time: int, rng: np.random.Generator) -> np.ndarray:
+    """A noise block of shape (case['n_sensors'], n_time), drawn as a random contiguous slice
+    from the real-EEG pool, reduced to a random subset of real sensors."""
+    epoch = case.get('noise_epoch', 'clean')
+    if epoch not in _REAL_NOISE_POOL:
+        _REAL_NOISE_POOL[epoch] = _build_real_noise_pool(epoch)
+    pool = _REAL_NOISE_POOL[epoch]
+    n_real_sensors, total = pool.shape
+    n_sensors = case['n_sensors']
+    if n_time > total:
+        raise ValueError(
+            f"real-EEG noise pool for epoch={epoch!r} has {total} samples ({total / P.FS:.1f} s);"
+            f" need {n_time} samples ({n_time / P.FS:.1f} s). Use a longer epoch or fewer minutes.")
+    if n_sensors > n_real_sensors:
+        raise ValueError(
+            f"case needs {n_sensors} sensors, but the real EEG has only {n_real_sensors}")
+    start = int(rng.integers(0, total - n_time + 1))
+    sensors = rng.choice(n_real_sensors, size=n_sensors, replace=False)
+    return pool[np.sort(sensors)][:, start:start + n_time].astype(np.float64, copy=True)

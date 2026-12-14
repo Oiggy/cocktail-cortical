@@ -61,7 +61,10 @@ SIM_BASE = dict(
     active_bands=8,       # frequency bands with a true response, per responding predictor (balanced across bands)
     kernel='cortical',    # TRF shapes (SIM_KERNELS)
     noise='pink',         # 'pink': 1/f noise with a shared component across sensors; 'heavy': the same from
-)                         # heavy-tailed (Student t) innovations (occasional large deflections)
+                          # heavy-tailed (Student t) innovations; 'real': real cocktail-cortical EEG, time-reversed
+                          # (Das et al. 2020 NeuroImage, "Dataset III" recipe) -- see simulate._build_real_noise_pool
+    noise_epoch='clean',  # which epoch's EEG to draw the real-noise pool from (used only when noise='real')
+)
 SIM_MODELS = {  # role, predictor code
     'envelope-1': [('attend', 'gammatone-1')],
     'attended-8': [('attend', 'gammatone-8'), ('attend', 'gammatone-on-8')],
@@ -86,8 +89,11 @@ SIM_SWEEPS = {
     'model': ['envelope-1', 'attended-8', 'overt-masked'],
     # Axis 3: TRF shape. Base = cortical (P1-N1-P2); sharp onset; broad sustained; mixed (broad envelope + sharp onset).
     'kernel': ['sharp', 'broad', 'mixed'],
-    # Additional: noise tail weight (pink vs. heavy-tailed innovations).
-    'noise': ['heavy'],
+    # Additional: noise type (pink vs. heavy-tailed innovations vs. real EEG as noise).
+    # 'real' uses real cocktail-cortical EEG, time-reversed, as additive noise instead of a synthetic
+    # process -- preserves real EEG artifacts (blinks, muscle, drift, line noise, cross-sensor
+    # correlations) that the synthetic noise models miss. See simulate._build_real_noise_pool.
+    'noise': ['heavy', 'real'],
 }
 # Axis 4: predictor structure (balanced vs. dominant; independent vs. correlated nulls).
 SIM_EXTRA_CASES = {
