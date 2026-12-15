@@ -13,7 +13,10 @@ Predictors (codes, as reg_parameters.LEVELS uses them):
     gammatone-1        broadband acoustic envelope (log gammatone spectrogram summed over frequency)
     gammatone-8        the same in 8 frequency bands
     gammatone-on-8     acoustic onsets in 8 bands (edge detector on the log spectrogram)
-    phoneme, phoneme-surprisal, cohort-entropy   cohort model (level 3): need the phoneme alignment, made separately
+    phoneme            an impulse at each phoneme onset (MFA alignment)
+    phoneme-surprisal  an impulse at each phoneme onset, scaled by its surprisal in the context-based cohort model
+    cohort-entropy     an impulse at each phoneme onset, scaled by the cohort entropy after it
+                       (the three cohort predictors come from regularization/alice_language.py)
     word               an impulse at each word onset
     word-surprisal     an impulse at each word onset, scaled by its n-gram surprisal (the table's NGRAM column)
 
@@ -119,16 +122,38 @@ def make_words(segment: int) -> None:
     save.pickle(_impulses(segment, rows['onset'], surprisal.fillna(0), 'word-surprisal'), _path(segment, 'word-surprisal'))
 
 
+def make_cohort(segment: int) -> bool:
+    """phoneme: 1 at each phoneme onset; phoneme-surprisal and cohort-entropy: the context-based cohort model's
+    values at each phoneme onset (regularization/alice_language.py makes the table they come from). Returns False
+    if that table is not made yet."""
+    from eelbrain import save
+    table = ALIGNMENT_DIR / 'cohort.csv'
+    if not table.exists():
+        return False
+    import pandas as pd
+    if all(_path(segment, code).exists() and _path(segment, code).stat().st_mtime >= table.stat().st_mtime
+           for code in COHORT):
+        return True
+    rows = pd.read_csv(table)
+    rows = rows[rows['segment'] == segment]
+    for code, values in [('phoneme', np.ones(len(rows))), ('phoneme-surprisal', rows['surprisal']),
+                         ('cohort-entropy', rows['entropy'])]:
+        save.pickle(_impulses(segment, rows['onset'], values, code), _path(segment, code))
+    return True
+
+
 def make_predictors() -> None:
-    "Every predictor that can be made now (the cohort predictors need the phoneme alignment first)"
+    "Every predictor that can be made now (the cohort predictors need the phoneme alignment and cohort model first)"
     PREDICTOR_DIR.mkdir(parents=True, exist_ok=True)
+    cohort = True
     for segment in SEGMENTS:
         make_acoustic(segment)
         make_words(segment)
-        print(f"segment {segment}: acoustic and word predictors ready")
-    missing = [code for code in COHORT if not _path(1, code).exists()]
-    if missing:
-        print(f"Not made yet (need the phoneme alignment in {ALIGNMENT_DIR}): {', '.join(missing)}")
+        cohort = make_cohort(segment) and cohort
+        print(f"segment {segment}: acoustic, word{' and cohort' if cohort else ''} predictors ready")
+    if not cohort:
+        print(f"Cohort predictors not made yet: they need {ALIGNMENT_DIR / 'cohort.csv'} "
+              f"(regularization/cluster/reg_alice_language.sbatch)")
 
 
 # --- Loading ---

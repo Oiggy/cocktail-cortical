@@ -54,19 +54,23 @@ def fit(sim: dict, strategy: dict) -> dict:
     # compare on the lags both have, matched by sample (eelbrain's TRF time axis starts at a whole sample and can
     # extend past the true TRF's lags)
     true_samples = np.round(simulate.lags().times * P.FS).astype(int)
+    # Both TRFs in units of y per standard deviation of the predictor (per band), so that measures pooled over
+    # predictors are not dominated by those with small units (an onset spectrogram, impulses, surprisal in bits)
     est, true = [], []
-    for h, h_true in zip(hs, sim['h_true']):
+    for h, h_true, x in zip(hs, sim['h_true'], sim['xs']):
         dims = ('sensor', 'frequency', 'time') if h.has_dim('frequency') else ('sensor', 'time')
-        e = h.get_data(dims)
+        sd = x.get_data(('frequency', 'time') if x.has_dim('frequency') else 'time').std(-1)
+        sd = sd[None, :, None] if h.has_dim('frequency') else sd
+        e = h.get_data(dims) * sd
         est_samples = np.round(h.time.times * P.FS).astype(int)
         common = np.intersect1d(est_samples, true_samples)
         est.append(e[..., np.searchsorted(est_samples, common)])
-        true.append(h_true[..., np.searchsorted(true_samples, common)])
+        true.append(h_true[..., np.searchsorted(true_samples, common)] * sd)
     return {'settings': settings, 'seconds': seconds, **measures(res, est, true, common / P.FS)}
 
 
 def measures(res, est: list[np.ndarray], true: list[np.ndarray], times: np.ndarray) -> dict:
-    """Outcome measures of one fit.
+    """Outcome measures of one fit (TRFs in units of y per SD of each predictor band, see fit()).
     r, ev: held-out prediction (test partition), mean over sensors.
     trf_r: correlation of the estimated with the true TRFs over the responding predictors.
     gain: amplitude of the estimate along the true TRF (1 = right size, <1 shrunk, >1 inflated).
@@ -111,7 +115,7 @@ def measures(res, est: list[np.ndarray], true: list[np.ndarray], times: np.ndarr
     }
 
 
-def run_case(name: str, case: dict, out: Path, strategies: list[str], n_subjects: int, predictor_dir: Path | None) -> None:
+def run_case(name: str, case: dict, out: Path, strategies: list[str], n_subjects: int, generated: bool) -> None:
     for subject in range(1, n_subjects + 1):
         sim = None
         for strategy in strategies:
@@ -119,8 +123,9 @@ def run_case(name: str, case: dict, out: Path, strategies: list[str], n_subjects
             if path.exists():
                 continue
             if sim is None:  # the same simulated data for every strategy
-                sim = simulate.simulate_subject(case, subject, predictor_dir)
+                sim = simulate.simulate_subject(case, subject, generated)
             result = {'case': name, 'case_settings': case, 'strategy': strategy, 'subject': subject,
+                      'predictors': sim['codes'],
                       **fit(sim, P.STRATEGIES[strategy])}
             path.parent.mkdir(parents=True, exist_ok=True)
             part = path.with_name(path.name + '.part')
@@ -137,7 +142,7 @@ def main() -> None:
     parser.add_argument('--case', nargs='*')
     parser.add_argument('--strategies', nargs='*', default=list(P.STRATEGIES))
     parser.add_argument('--subjects', type=int)
-    parser.add_argument('--generated', action='store_true', help='generated predictors instead of the cocktail ones')
+    parser.add_argument('--generated', action='store_true', help='generated predictors instead of the Alice ones')
     parser.add_argument('--out', type=Path)
     parser.add_argument('--list', action='store_true')
     args = parser.parse_args()
@@ -150,14 +155,10 @@ def main() -> None:
         names = [list(all_cases)[args.case_index]]
     else:
         names = args.case or list(all_cases)
-    predictor_dir = None
-    if not args.generated:
-        from analysis_paths import predictor_dir as find_predictor_dir
-        predictor_dir = find_predictor_dir()
     out = results_dir(args.out)
     for name in names:
         case = all_cases[name]
-        run_case(name, case, out, args.strategies, args.subjects or case['n_subjects'], predictor_dir)
+        run_case(name, case, out, args.strategies, args.subjects or case['n_subjects'], args.generated)
 
 
 if __name__ == '__main__':

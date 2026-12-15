@@ -44,7 +44,7 @@ MAIN_DATASET = A.CLUSTER_RESULTS.replace('/derivatives/results', '')
 ALICE_DATASET = MAIN_DATASET.rsplit('/cocktail', 1)[0] + '/alice'
 CLUSTER_FOLDER = f"{ALICE_DATASET}/derivatives/{P.RESULTS_FOLDER}"
 STAGES = ('simulations', 'real')
-JOB_NAMES = 'reg-sim,reg-summary,reg-real,reg-pred'
+JOB_NAMES = 'reg-sim,reg-summary,reg-real,reg-pred,reg-lang'
 MAX_ROUNDS = 5  # resubmissions within one check_results() while each round saves more results (e.g. after a TIMEOUT)
 
 
@@ -89,24 +89,11 @@ def _unpushed_changes() -> str | None:
 # --- Progress of a stage ---
 
 def _expected(stage: str, n_subjects: int, n_levels: int) -> int:
-    """How many saved results a complete stage has. For the real data: the model levels whose predictors are made
-    (the cohort and word levels wait for the phoneme alignment) x strategies x subjects."""
+    """How many saved results a complete stage has. For the real data: the model levels x strategies x subjects."""
     if stage == 'simulations':
         from run_simulations import cases
         return sum(case['n_subjects'] for case in cases().values()) * len(P.STRATEGIES)
     return n_levels * len(P.STRATEGIES) * n_subjects
-
-
-def _levels_ready() -> str:
-    """Shell code setting l to how many real-data levels can be fitted: the acoustic and word predictors count as
-    ready because the real-data job makes them first (alice.py predictors); the cohort predictors only once their
-    files (segment 1's) are on the cluster, as they need the phoneme alignment."""
-    import alice
-    predictors = f"{ALICE_DATASET}/derivatives/predictors"
-    tests = [' && '.join(['true'] + [f"[ -f {shlex.quote(f'{predictors}/1~{code}.pickle')} ]"
-                                     for code in codes if code in alice.COHORT])
-             for codes in P.LEVELS.values()]
-    return 'l=0; ' + ''.join(f"if {t}; then l=$((l+1)); fi; " for t in tests)
 
 
 def _state(stage: str) -> dict:
@@ -118,7 +105,7 @@ def _state(stage: str) -> dict:
         f"n=$(find {parts} -name '*.pickle' 2>/dev/null | wc -l); "
         # the subjects in the Alice dataset, and the real-data levels whose predictors are made
         f"s=$(ls -d {shlex.quote(ALICE_DATASET)}/eeg/S* 2>/dev/null | wc -l); "
-        f"{_levels_ready()}"
+        f"l={len(P.LEVELS)}; "
         f"if [ -f {summary} ] && [ -z \"$(find {parts} -name '*.pickle' -newer {summary} 2>/dev/null | head -1)\" ]; "
         f"then f=1; else f=0; fi; echo $n $s $f $l")
     out = _run(command).stdout.decode().split()

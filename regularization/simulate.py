@@ -1,95 +1,89 @@
 """Simulated EEG with known TRFs, for comparing boosting strategies where the true answer is known.
 
-The predictors are the cocktail-party predictors the main analysis uses (read from the dataset's
-derivatives/predictors on the cluster), or, with `generated_predictors`, synthetic ones of the same shape for testing
-anywhere. Each predictor is convolved with a known TRF; the sum, spread over sensors with a per-subject topography,
-gets noise scaled so that each sensor's correlation with its noiseless signal is `target_r` (the noise ceiling).
+The predictors are the Alice predictors the real-data fits use (regularization/alice.py: acoustic, cohort and word
+predictors of the 12 segments, loaded and filtered the same way), or, with `generated_predictors`, synthetic ones of
+the same shape for testing anywhere. Each simulated subject hears the 12 segments in a random order. Each predictor
+is convolved with a known TRF; the sum, spread over sensors with a per-subject topography, gets noise scaled so that
+each sensor's correlation with its noiseless signal is `target_r` (the noise ceiling).
+
+Predictors that respond (reg_parameters.SIM_TRUTHS) contribute equal shares of the signal by default: each one's TRF
+is scaled so that its part of the noiseless signal has the same standard deviation, times its gain (1 for acoustic
+predictors, case['linguistic_gain'] for linguistic ones). Without this, the predictors' very different units (a log
+spectrogram, impulses of 1, surprisal in bits) would decide which predictor dominates.
 """
 from __future__ import annotations
 
 import sys
+from functools import cache
 from pathlib import Path
 
 import numpy as np
-from eelbrain import NDVar, Scalar, UTS, concatenate, load
+from eelbrain import NDVar, Scalar, UTS
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import reg_parameters as P
 
-ROLES = ('attend', 'ignore', 'mix', 'unrelated')
+# The TRF shape (SIM_KERNELS) each predictor gets
+KINDS = {
+    'gammatone-1': 'envelope', 'gammatone-8': 'envelope', 'gammatone-on-8': 'onset',
+    'phoneme': 'phoneme', 'phoneme-surprisal': 'phoneme-surprisal', 'cohort-entropy': 'cohort-entropy',
+    'word': 'word', 'word-surprisal': 'word-surprisal',
+}
 
 
 # --- Predictors ---
 
-def cocktail_segments() -> list[dict[str, str]]:
-    """The two-talker segments of the cocktail experiment: stimulus name per role, from analysis/experiment.py's design.
-    'unrelated' is a speaker stimulus from another segment, so it shares the statistics of speech but not the timing."""
-    from analysis_paths import import_analysis
-    experiment, _ = import_analysis()  # the design tables only; nothing is fitted or loaded
-    SPEAKER, SPATIAL = experiment.SPEAKER, experiment.SPATIAL
-    two_talker = [i for i in range(1, 13) if SPATIAL[i - 1] != 'clean']
-    segments = []
-    for list_id in (1, 2):
-        for k, i in enumerate(two_talker):
-            other = two_talker[(k + 1) % len(two_talker)]
-            segments.append({
-                'attend': f"{SPEAKER[list_id - 1][i - 1]}_{i}",
-                'ignore': f"{SPEAKER[2 - list_id][i - 1]}_{i}",
-                'mix': f"List_{list_id}_stim_{i}",
-                'unrelated': f"{SPEAKER[list_id - 1][other - 1]}_{other}",
-            })
-    return segments
+@cache
+def _alice_predictor(segment: int, code: str) -> np.ndarray:
+    "One segment's predictor as the real-data fits load it, (bands, time) or (time,)"
+    import alice
+    x = alice.load_predictor(segment, code)
+    return x.get_data(('frequency', 'time')) if x.has_dim('frequency') else x.get_data('time')
 
 
-def load_predictor(predictor_dir: Path, stimulus: str, code: str) -> NDVar:
-    "One predictor at the analysis rate, binned as the pipeline's UTSPredictor(resample='bin') does"
-    x = load.unpickle(predictor_dir / f"{stimulus}~{code}.pickle")
-    return x.bin(1 / P.FS, label='start')
-
-
-def cocktail_predictors(predictor_dir: Path, model: list[tuple[str, str]], minutes: float, rng: np.random.Generator) -> dict:
-    """Predictors for one simulated subject: two-talker segments in random order, concatenated until `minutes` of data,
-    each predictor cut to the shortest of a segment's predictors. Returns {(role, code): NDVar}."""
-    segments = cocktail_segments()
-    rng.shuffle(segments)
-    parts = {key: [] for key in model}
+def alice_predictors(codes: list[str], minutes: float, rng: np.random.Generator, unrelated=()) -> dict:
+    """Predictors for one simulated subject: the 12 Alice segments in random order, concatenated until `minutes` of
+    data, each segment cut to the shortest of its predictors. Predictors in `unrelated` come from the next segment
+    in that order instead (so they have the statistics of the story but not its timing). Returns {code: NDVar}."""
+    import alice
+    order = list(rng.permutation(alice.SEGMENTS))
+    source = {code: order[1:] + order[:1] if code in unrelated else order for code in codes}
+    parts = {code: [] for code in codes}
     total = 0
-    for segment in segments:
-        xs = {(role, code): load_predictor(predictor_dir, segment[role], code) for role, code in model}
-        n = min(len(x.time) for x in xs.values())
+    for k in range(len(order)):
+        xs = {code: _alice_predictor(int(source[code][k]), code) for code in codes}
+        n = min(x.shape[-1] for x in xs.values())
         n = min(n, int(round((minutes * 60 - total) * P.FS)))
-        for key, x in xs.items():
-            data = x.get_data('time') if x.ndim == 1 else x.get_data(('frequency', 'time'))
-            parts[key].append(data[..., :n])
+        for code, x in xs.items():
+            parts[code].append(x[..., :n])
         total += n / P.FS
         if total >= minutes * 60 - 1 / P.FS:
             break
-    return _as_ndvars(parts, predictor_dir)
+    return _as_ndvars(parts)
 
 
-def generated_predictors(model: list[tuple[str, str]], minutes: float, rng: np.random.Generator) -> dict:
-    """Synthetic speech-like predictors with the same codes and shapes, for testing without the dataset: log envelopes
-    with syllable-rate modulation and their positive derivative as onsets; the mixture is the sum of the two talkers
-    before the log, so it is correlated with them but not a linear combination of them, as in real two-talker data."""
+def generated_predictors(codes: list[str], minutes: float, rng: np.random.Generator, unrelated=()) -> dict:
+    """Synthetic predictors with the same codes and shapes, for testing without the dataset: a log envelope with
+    syllable-rate modulation (8 bands; gammatone-1 their sum) and its positive derivative as onsets; phonemes about
+    every 80 ms and words about every 300 ms, at acoustic onsets, with random surprisal and entropy values."""
     n = int(round(minutes * 60 * P.FS))
-    linear = {role: _speechlike(n, rng) for role in ('attend', 'ignore', 'unrelated')}
-    linear['mix'] = linear['attend'] + linear['ignore']  # sounds add before the log, as in real audio
-    base = {role: np.log1p(x) for role, x in linear.items()}
-    parts = {}
-    for role, code in model:
-        env = base[role]  # (8, n)
-        if '-on' in code:
-            x = np.clip(np.diff(env, axis=1, prepend=env[:, :1]), 0, None)
-            if 'overt' in code or 'masked' in code:  # split by whether the other talker's onset is larger
-                other = base['ignore' if role == 'attend' else 'attend']
-                other_on = np.clip(np.diff(other, axis=1, prepend=other[:, :1]), 0, None)
-                x = x * (x >= other_on) if 'overt' in code else x * (x < other_on)
-        else:
-            x = env
-        if code.endswith('-1'):
-            x = x.sum(0)
-        parts[(role, code)] = [x]
-    return _as_ndvars(parts, None)
+    out = {}
+    for group in ('related', 'unrelated'):
+        env = np.log1p(_speechlike(n, rng))
+        onset = np.clip(np.diff(env, axis=1, prepend=env[:, :1]), 0, None)
+        strength = onset.sum(0)
+        phonemes = _events(strength, 0.080, rng)
+        words = np.sort(rng.choice(phonemes, len(phonemes) // 4, replace=False))
+        values = {
+            'gammatone-1': env.sum(0), 'gammatone-8': env, 'gammatone-on-8': onset,
+            'phoneme': _impulses(n, phonemes, 1), 'phoneme-surprisal': _impulses(n, phonemes, rng.gamma(2, 1.5, len(phonemes))),
+            'cohort-entropy': _impulses(n, phonemes, rng.gamma(2, 1, len(phonemes))),
+            'word': _impulses(n, words, 1), 'word-surprisal': _impulses(n, words, rng.gamma(3, 2.5, len(words))),
+        }
+        for code in codes:
+            if (code in unrelated) == (group == 'unrelated'):
+                out[code] = [values[code]]
+    return _as_ndvars(out)
 
 
 def _speechlike(n: int, rng: np.random.Generator) -> np.ndarray:
@@ -100,20 +94,31 @@ def _speechlike(n: int, rng: np.random.Generator) -> np.ndarray:
     for band in range(8):
         fast = np.convolve(rng.standard_normal(n), np.hanning(int(P.FS * 0.08)), 'same')
         out[band] = np.abs(slow + 0.5 * fast + 0.3 * np.sin(2 * np.pi * 4 * t + band))
-    return out  # linear amplitude; generated_predictors takes the log
+    return out
 
 
-def _as_ndvars(parts: dict, predictor_dir: Path | None) -> dict:
+def _events(strength: np.ndarray, interval: float, rng: np.random.Generator) -> np.ndarray:
+    "Sample indices about `interval` s apart, each at the strongest point of its stretch"
+    step = int(interval * P.FS)
+    starts = np.arange(0, len(strength) - step, step)
+    return np.array([s + int(np.argmax(strength[s:s + step])) for s in starts])
+
+
+def _impulses(n: int, index: np.ndarray, values) -> np.ndarray:
+    x = np.zeros(n)
+    np.add.at(x, index, values)
+    return x
+
+
+def _as_ndvars(parts: dict) -> dict:
     out = {}
-    for (role, code), arrays in parts.items():
+    for code, arrays in parts.items():
         x = np.concatenate(arrays, axis=-1)
         time = UTS(0, 1 / P.FS, x.shape[-1])
-        name = f"{role}~{code}"
         if x.ndim == 1:
-            out[(role, code)] = NDVar(x, (time,), name)
+            out[code] = NDVar(x, (time,), code)
         else:
-            frequency = Scalar('frequency', np.arange(x.shape[0]))
-            out[(role, code)] = NDVar(x, (frequency, time), name)
+            out[code] = NDVar(x, (Scalar('frequency', np.arange(x.shape[0])), time), code)
     return out
 
 
@@ -125,101 +130,102 @@ def lags() -> UTS:
     return UTS(i0 / P.FS, 1 / P.FS, int(round(P.TSTOP * P.FS)) - i0)
 
 
-def true_trf(role: str, code: str, case: dict, n_bands: int, rng: np.random.Generator) -> np.ndarray:
-    """The true TRF of one predictor, (bands, lags); zero for null predictors and for inactive bands. Jittered per
-    subject in latency and amplitude. case['kernel']='real' uses a template derived from a real-EEG fit (Das et
-    al. 2020 NeuroImage, Dataset III) instead of hand-designed Gaussians."""
+def kernel_shape(kind: str, kernel: str) -> list[tuple[float, float, float]]:
+    """The components (latency s, width s, amplitude) of one kind of TRF. 'cortical' is SIM_KERNELS; 'sharp' and
+    'broad' scale its widths (SIM_KERNEL_WIDTH); 'mixed' is broad for the sustained kinds and sharp for the others."""
+    components = P.SIM_KERNELS[kind]
+    if kernel == 'mixed':
+        kernel = 'broad' if kind in P.SIM_SUSTAINED else 'sharp'
+    scale = P.SIM_KERNEL_WIDTH.get(kernel, 1)
+    return [(latency, width * scale, amplitude) for latency, width, amplitude in components]
+
+
+def true_trf(code: str, case: dict, n_bands: int, rng: np.random.Generator) -> np.ndarray:
+    """The true TRF of one predictor, (bands, lags), before scaling to its share of the signal; zero for null
+    predictors and inactive bands. Jittered per subject in latency (the amplitude jitter is applied in
+    simulate_subject, after the scaling to the predictor's share). case['kernel']='real' uses, for the
+    acoustic predictors, a template from the real-data fits (Das et al. 2020 NeuroImage); the linguistic ones keep
+    the 'cortical' shapes (their real fits come after the simulations)."""
     time = lags().times
     kernel = np.zeros((n_bands, len(time)))
-    if role not in P.SIM_TRUTHS[case['truth']]:
+    if code not in P.SIM_TRUTHS[case['truth']]:
         return kernel
-    kind = 'onset' if '-on' in code else 'envelope'
+    kind = KINDS[code]
     jitter_t = rng.normal(0, P.SIM_JITTER['latency'])
-    if case['kernel'] == 'real':
-        template = _real_trf_templates().get(kind)  # (bands_tpl, lags)
-        if template is None:
-            raise RuntimeError(f"no real-fit TRF template for kind={kind!r}; see simulate._real_trf_templates")
-        # Latency jitter via linear interpolation along the lag axis.
-        shaped = np.vstack([np.interp(time, time + jitter_t, template[b]) for b in range(template.shape[0])])
-        shaped *= P.SIM_ROLE_GAIN[role] * (1 + rng.normal(0, P.SIM_JITTER['amplitude']))
-        shape = shaped.mean(0)  # band-averaged time course, fed through the usual banding logic
+    if case['kernel'] == 'real' and kind in ('envelope', 'onset'):
+        template = _real_trf_templates()[kind]
+        shape = np.interp(time, time + jitter_t, template)
     else:
         shape = np.zeros(len(time))
-        for latency, width, amplitude in P.SIM_KERNELS[case['kernel']][kind]:
-            shape += amplitude * np.exp(-0.5 * ((time - latency - jitter_t) / width) ** 2)
-        shape *= P.SIM_ROLE_GAIN[role] * (1 + rng.normal(0, P.SIM_JITTER['amplitude']))
+        for latency, width, a in kernel_shape(kind, 'cortical' if case['kernel'] == 'real' else case['kernel']):
+            shape += a * np.exp(-0.5 * ((time - latency - jitter_t) / width) ** 2)
     if n_bands == 1:
         return shape[None, :]
     active = case['active_bands']
     weights = np.zeros(n_bands)
-    centre = n_bands // 2
-    order = np.argsort(np.abs(np.arange(n_bands) - centre + 0.5))  # bands nearest the middle first
+    order = np.argsort(np.abs(np.arange(n_bands) - n_bands // 2 + 0.5))  # bands nearest the middle first
     weights[order[:active]] = np.hanning(active + 2)[1:-1] if active > 1 else 1
     return weights[:, None] * shape[None, :]
 
 
 # --- Real-fit TRF template (Das et al. 2020 NeuroImage, "Dataset III" recipe, step 2) ---
-#
-# Instead of hand-designed Gaussian components, derive the true TRF from a real-EEG fit:
-# group-average the ROI-mean TRF across subjects from the diotic / reference-strategy (P.BASE_NAME) results
-# that phase 2 already produced. Cached per process.
-_REAL_TRF_TEMPLATES_CACHE: dict[str, np.ndarray] = {}
+_REAL_TRF_TEMPLATES: dict[str, np.ndarray] = {}
 
 
 def _real_trf_templates() -> dict[str, np.ndarray]:
-    """Group-average the ROI-mean TRF from the real-data reference-strategy (P.BASE_NAME) fits (diotic case,
-    FULL_BASE model: attended gammatone-8 envelope and onset) and return a dict
-    {'envelope': (bands, lags), 'onset': (bands, lags)} aligned to the simulation's lag grid
-    and peak-normalised to 1."""
-    global _REAL_TRF_TEMPLATES_CACHE
-    if _REAL_TRF_TEMPLATES_CACHE:
-        return _REAL_TRF_TEMPLATES_CACHE
+    """The group-mean TRF time course of the 8-band envelope and onsets, from the real-data fits of the reference
+    strategy (P.BASE_NAME) at the acoustic level: each subject's TRF averaged over the ROI sensors (from the real-data
+    summary) and summed over bands, then averaged over subjects, put on the simulation's lags and peak-normalised to
+    1. {'envelope': (lags,), 'onset': (lags,)}"""
+    if _REAL_TRF_TEMPLATES:
+        return _REAL_TRF_TEMPLATES
     import pickle
-    from analysis_paths import dataset_copy
-    folder = dataset_copy() / 'derivatives' / P.RESULTS_FOLDER / 'real' / 'diotic' / P.BASE_NAME
-    paths = sorted(folder.glob('sub-*.pickle'))
-    if not paths:
-        raise RuntimeError(
-            f"no real-data fits at {folder}: run 02_real_data.ipynb first, or change the source case")
-    fits = [pickle.loads(p.read_bytes()) for p in paths]
-    out = {}
-    for kind, predictor in [('envelope', 'gammatone_8'), ('onset', 'gammatone_on_8')]:
-        trfs = np.stack([f['trf_roi'][predictor] for f in fits])  # (subjects, bands, lags) or (subjects, lags)
-        mean = trfs.mean(axis=0)                                  # (bands, lags) or (lags,)
-        times = fits[0]['trf_time'][predictor]                    # lag axis used by the fit
-        sim_time = lags().times
-        if mean.ndim == 1:
-            resampled = np.interp(sim_time, times, mean)[None, :]
-        else:
-            resampled = np.vstack([np.interp(sim_time, times, mean[b]) for b in range(mean.shape[0])])
-        resampled /= np.abs(resampled).max() + 1e-12              # peak-normalise to 1
-        out[kind] = resampled
-    _REAL_TRF_TEMPLATES_CACHE = out
-    return out
+    import alice
+    folder = alice.results_dir() / 'real'
+    summary = alice.results_dir() / 'real_summary.pickle'
+    paths = sorted((folder / P.ROI_LEVEL / P.BASE_NAME).glob('sub-*.pickle'))
+    if not paths or not summary.exists():
+        raise RuntimeError(f"kernel='real' needs the real-data fits at the {P.ROI_LEVEL!r} level and their summary "
+                           f"({folder}): run the real data's {P.ROI_LEVEL} level first")
+    roi = pickle.loads(summary.read_bytes())['roi']
+    for kind, code in [('envelope', 'gammatone-8'), ('onset', 'gammatone-on-8')]:
+        courses = []
+        for path in paths:
+            fit = pickle.loads(path.read_bytes())
+            index = [fit['sensors'].index(s) for s in roi]
+            h = fit['trf'][code][index].astype(float).mean(0)  # (bands, lags)
+            courses.append(h.sum(0) if h.ndim == 2 else h)
+        mean = np.interp(lags().times, fit['trf_time'], np.mean(courses, axis=0))
+        _REAL_TRF_TEMPLATES[kind] = mean / (np.abs(mean).max() + 1e-12)
+    return _REAL_TRF_TEMPLATES
 
 
 # --- EEG ---
 
-def simulate_subject(case: dict, subject: int, predictor_dir: Path | None, seed: int = 0) -> dict:
+def simulate_subject(case: dict, subject: int, generated: bool = False, seed: int = 0) -> dict:
     """One simulated subject. Returns the EEG `y` (sensor, time), the predictors `xs` (list, model order), the true
-    TRFs `h_true` (list, same order, in the units of y per unit of x) and the noiseless signal."""
+    TRFs `h_true` (list, same order, sensor x [band x] lag, in the units of y per unit of x), the predictor codes and
+    the noiseless signal."""
     rng = np.random.default_rng([seed, subject])
-    model = P.SIM_MODELS[case['model']]
-    if predictor_dir is None:
-        xs = generated_predictors(model, case['minutes'], rng)
-    else:
-        xs = cocktail_predictors(predictor_dir, model, case['minutes'], rng)
+    codes = P.SIM_MODELS[case['model']]
+    unrelated = tuple(case.get('unrelated', ()))
+    make = generated_predictors if generated else alice_predictors
+    xs = make(codes, case['minutes'], rng, unrelated)
     n_time = min(len(x.time) for x in xs.values())
     signal = np.zeros(n_time)
     h_true = []
-    for key in model:
-        x = xs[key].get_data('time') if xs[key].ndim == 1 else xs[key].get_data(('frequency', 'time'))
-        x = x[..., :n_time]
-        x2 = x if x.ndim == 2 else x[None, :]
-        h = true_trf(key[0], key[1], case, x2.shape[0], rng)
+    for code in codes:
+        x = xs[code].get_data(('frequency', 'time')) if xs[code].ndim == 2 else xs[code].get_data('time')
+        x2 = x[..., :n_time] if x.ndim == 2 else x[None, :n_time]
+        h = true_trf(code, case, x2.shape[0], rng)
+        part = _convolve(x2, h)
+        if np.any(part):  # its share of the signal: SD = its gain, varied per subject (SIM_JITTER)
+            gain = case['linguistic_gain'] if code in P.LINGUISTIC_CODES else 1.0
+            scale = gain * (1 + rng.normal(0, P.SIM_JITTER['amplitude'])) / part.std()
+            h, part = h * scale, part * scale
         h_true.append(h if x.ndim == 2 else h[0])
-        signal += _convolve(x2, h)
-    xs = [xs[key].sub(time=(0, n_time / P.FS)) for key in model]
+        signal += part
+    xs = [xs[code].sub(time=(0, n_time / P.FS)) for code in codes]
     # spread over sensors: one source with a positive, smooth topography
     topography = 1 + 0.3 * rng.standard_normal(case['n_sensors'])
     clean = topography[:, None] * signal[None, :]
@@ -229,7 +235,7 @@ def simulate_subject(case: dict, subject: int, predictor_dir: Path | None, seed:
     time = UTS(0, 1 / P.FS, n_time)
     y = NDVar(clean + noise, (sensor, time), 'eeg')
     h_true = [topography[:, None, None] * h[None] if h.ndim == 2 else topography[:, None] * h[None] for h in h_true]
-    return {'y': y, 'xs': xs, 'h_true': h_true, 'clean': NDVar(clean, (sensor, time), 'clean')}
+    return {'y': y, 'xs': xs, 'h_true': h_true, 'codes': list(codes), 'clean': NDVar(clean, (sensor, time), 'clean')}
 
 
 def _convolve(x: np.ndarray, h: np.ndarray) -> np.ndarray:
@@ -238,6 +244,8 @@ def _convolve(x: np.ndarray, h: np.ndarray) -> np.ndarray:
     i0 = int(round(P.TSTART * P.FS))
     out = np.zeros(n)
     for band in range(x.shape[0]):
+        if not np.any(h[band]):
+            continue
         full = np.convolve(x[band], h[band])  # out[t] = sum_k x[t - k] h[k], k = 0 .. n_lags-1 -> lag i0 + k
         if i0 < 0:
             out += full[-i0:-i0 + n] if -i0 + n <= len(full) else np.pad(full[-i0:], (0, n - len(full) + i0))
@@ -248,7 +256,7 @@ def _convolve(x: np.ndarray, h: np.ndarray) -> np.ndarray:
 
 def _noise(case: dict, n_time: int, rng: np.random.Generator) -> np.ndarray:
     n_sensors = case['n_sensors']
-    if case['noise'] == 'real':  # real cocktail EEG, time-reversed (Das et al. 2020 NeuroImage, Dataset III)
+    if case['noise'] == 'real':  # real Alice EEG, time-reversed (Das et al. 2020 NeuroImage, Dataset III)
         return _real_noise(case, n_time, rng)
     if case['noise'] == 'pink':
         white = rng.standard_normal((n_sensors + 1, n_time))
@@ -263,70 +271,35 @@ def _noise(case: dict, n_time: int, rng: np.random.Generator) -> np.ndarray:
     return pink[:-1] + 0.5 * pink[-1:]  # independent per sensor plus a shared component
 
 
-# --- Real-EEG-as-noise (Das et al. 2020 NeuroImage, "Dataset III" recipe) ---
+# --- Real EEG as noise (Das et al. 2020 NeuroImage, "Dataset III" recipe) ---
 #
-# Instead of a synthetic noise process (pink or heavy-tailed), use real cocktail-cortical EEG
-# as the additive noise, reversed in time so that any real response to the stimulus it was
-# recorded with cannot align with the simulated predictors. The pool is built once per process
-# (cached); each simulated subject gets a different random slice and a different random subset
-# of real sensors, so no two simulated subjects share the same noise.
-#
-# Which epoch's EEG is used is set by case.get('noise_epoch', 'clean'). 'clean' (single clean
-# speech, not the two-talker stimuli our predictors are built from) is the safest default --
-# its response structure is least likely to align with the simulated two-talker predictors
-# even before the time-reversal.
-_REAL_NOISE_POOL: dict[str, np.ndarray] = {}
+# Instead of a synthetic noise process, real Alice EEG (every subject, processed as for the real-data fits),
+# reversed in time so that no real response to the story can line up with the simulated predictors. The pool is
+# built once per process; each simulated subject gets a random slice and a random subset of the real sensors.
+_REAL_NOISE_POOL: list[np.ndarray] = []
 
 
-def _build_real_noise_pool(epoch: str) -> np.ndarray:
-    """Load preprocessed EEG from every subject for one epoch, concatenate, reverse in time,
-    z-score per sensor. Returns an array (sensor, total_time) ready to be sliced."""
-    from analysis_paths import dataset_copy, import_analysis
-    ex, A = import_analysis()
-    root = dataset_copy()
-    # Build a bare BinauralCocktail pipeline at the dataset copy, like run_real.py does.
-    e = ex.BinauralCocktail(str(root))
-    # Subjects may have different sensors kept after bad-channel rejection, so we load each
-    # subject's EEG first, then restrict every subject to the sensors present in all of them.
-    per_subject: list[NDVar] = []
-    sensor_sets: list[set[str]] = []
-    for subject in e.iter('subject'):
-        ds = e.load_epochs(subject=subject, epoch=epoch, samplingrate=P.FS)
-        y = ds['eeg']  # NDVar with 'case' dim, or a Datalist of per-trial NDVars
-        if isinstance(y, NDVar):
-            if y.has_case:
-                y = concatenate(y)
-        else:  # Datalist (one NDVar per trial): concatenate the list
-            y = concatenate(list(y))
-        per_subject.append(y)
-        sensor_sets.append(set(y.sensor.names))
-    common = sorted(set.intersection(*sensor_sets))
-    if not common:
-        raise RuntimeError(f"no sensors are common to every subject's epoch={epoch!r}")
-    chunks = [y.sub(sensor=common).get_data(('sensor', 'time')) for y in per_subject]
-    pool = np.concatenate(chunks, axis=1)       # (n_common_sensors, total_time)
-    pool = pool[:, ::-1].copy()                 # time-reverse: decorrelates with our predictors
-    pool -= pool.mean(axis=1, keepdims=True)    # per-sensor centering
-    pool /= pool.std(axis=1, keepdims=True) + 1e-12  # per-sensor z-score
+def _build_real_noise_pool() -> np.ndarray:
+    "Every subject's Alice EEG concatenated, reversed in time, z-scored per sensor: (sensor, time)"
+    import alice
+    chunks = []
+    for subject in alice.subjects():
+        eeg, _ = alice.load_subject(subject, [])
+        chunks.append(eeg.get_data(('sensor', 'time')))
+    pool = np.concatenate(chunks, axis=1)[:, ::-1].copy()
+    pool -= pool.mean(axis=1, keepdims=True)
+    pool /= pool.std(axis=1, keepdims=True) + 1e-12
     return np.ascontiguousarray(pool, dtype=np.float32)
 
 
 def _real_noise(case: dict, n_time: int, rng: np.random.Generator) -> np.ndarray:
-    """A noise block of shape (case['n_sensors'], n_time), drawn as a random contiguous slice
-    from the real-EEG pool, reduced to a random subset of real sensors."""
-    epoch = case.get('noise_epoch', 'clean')
-    if epoch not in _REAL_NOISE_POOL:
-        _REAL_NOISE_POOL[epoch] = _build_real_noise_pool(epoch)
-    pool = _REAL_NOISE_POOL[epoch]
-    n_real_sensors, total = pool.shape
-    n_sensors = case['n_sensors']
-    if n_time > total:
-        raise ValueError(
-            f"real-EEG noise pool for epoch={epoch!r} has {total} samples ({total / P.FS:.1f} s);"
-            f" need {n_time} samples ({n_time / P.FS:.1f} s). Use a longer epoch or fewer minutes.")
-    if n_sensors > n_real_sensors:
-        raise ValueError(
-            f"case needs {n_sensors} sensors, but the real EEG has only {n_real_sensors}")
+    if not _REAL_NOISE_POOL:
+        _REAL_NOISE_POOL.append(_build_real_noise_pool())
+    pool = _REAL_NOISE_POOL[0]
+    n_real, total = pool.shape
+    if n_time > total or case['n_sensors'] > n_real:
+        raise ValueError(f"the real-EEG noise pool ({n_real} sensors, {total / P.FS:.0f} s) is too small for "
+                         f"{case['n_sensors']} sensors and {n_time / P.FS:.0f} s")
     start = int(rng.integers(0, total - n_time + 1))
-    sensors = rng.choice(n_real_sensors, size=n_sensors, replace=False)
-    return pool[np.sort(sensors)][:, start:start + n_time].astype(np.float64, copy=True)
+    sensors = np.sort(rng.choice(n_real, size=case['n_sensors'], replace=False))
+    return pool[sensors, start:start + n_time].astype(np.float64)
