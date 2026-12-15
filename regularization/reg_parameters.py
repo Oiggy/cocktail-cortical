@@ -136,6 +136,7 @@ SIM_JITTER = dict(latency=0.008, amplitude=0.2)  # per-subject variation of the 
 # Brennan & Hale (2019, PLoS ONE), the Eelbrain version (UMD DRUM 1903/27591; Brodbeck et al. 2023 eLife), 22
 # subjects, chapter one of Alice in Wonderland in 12 segments. Loading and predictors: regularization/alice.py.
 ALICE_BAND = (0.5, 20)  # Hz: EEG and acoustic predictors filtered alike (Eelbrain Alice tutorial)
+ALICE_MIN_SEGMENTS = 10  # of 12: a subject missing more segment markers is not used
 # Model levels, least to most complex (agreed with Christian Brodbeck, 2026-12-15). Nested: each level holds the
 # level below it plus new predictors, so a linguistic predictor is always fitted alongside the acoustics.
 _ACOUSTIC = ['gammatone-8', 'gammatone-on-8']

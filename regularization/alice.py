@@ -152,7 +152,8 @@ def missing_predictors(codes) -> list[str]:
 def load_subject(subject: str, codes: list[str]):
     """One subject's EEG and predictors, the 12 segments concatenated in the order presented (as the main analysis
     concatenates its data before the cross-validation split). Each segment is cut to the shorter of its EEG and its
-    predictors. Returns (eeg NDVar (sensor, time), list of predictor NDVars)."""
+    predictors; segments without a marker are left out (eeg.info['segments'] lists those used). Returns (eeg NDVar
+    (sensor, time), list of predictor NDVars)."""
     import mne
     from eelbrain import Var, concatenate, load
     raw = mne.io.read_raw(EEG_DIR / subject / f'{subject}_alice-raw.fif', preload=True, verbose='error')
@@ -169,8 +170,12 @@ def load_subject(subject: str, codes: list[str]):
     keep = [i for i, v in enumerate(ids) if v in SEGMENTS]
     events = events[keep]
     events['segment'] = Var([ids[i] for i in keep])
-    if sorted(events['segment']) != SEGMENTS:
-        raise ValueError(f"{subject}: segments {list(events['segment'])}, expected each of {SEGMENTS} once")
+    # Some subjects have no marker for a segment (S26, S34, S35 and S36 start at segment 2): use the segments they
+    # have. Every strategy is fitted to the same data of a subject, so the strategy comparison stays paired.
+    found = list(events['segment'])
+    if len(set(found)) != len(found) or len(found) < P.ALICE_MIN_SEGMENTS:
+        raise ValueError(f"{subject}: segments {found}; need at least {P.ALICE_MIN_SEGMENTS} of {SEGMENTS}, "
+                         f"each once")
     events['duration'] = Var([duration(int(s)) for s in events['segment']])
     epochs = load.mne.variable_length_epochs(events, 0, tstop='duration', decim=int(round(decim)), adjacency='auto',
                                              allow_truncation=True)
@@ -183,6 +188,7 @@ def load_subject(subject: str, codes: list[str]):
             xs[code].append(x.sub(time=(0, n / P.FS)))
     eeg = concatenate(eeg, 'time')
     eeg.name = 'eeg'
+    eeg.info['segments'] = [int(s) for s in events['segment']]
     out = []
     for code in codes:
         x = concatenate(xs[code], 'time')

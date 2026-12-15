@@ -76,7 +76,7 @@ def run(cases: list[str], strategies: list[str], subjects: list[str]) -> None:
             for strategy in todo:
                 log(f"fitting {subject} {case} {strategy}")
                 result = {'case': case, 'strategy': strategy, 'subject': subject, 'predictors': codes,
-                          **fit(eeg, xs, strategy)}
+                          'segments': eeg.info.get('segments'), **fit(eeg, xs, strategy)}
                 path = result_path(case, strategy, subject)
                 path.parent.mkdir(parents=True, exist_ok=True)
                 part = path.with_name(path.name + '.part')

@@ -105,7 +105,8 @@ Forced Aligner (McAuliffe et al. 2017), checked against the dataset's own word o
 and 2 are fitted (`run_real.py` skips a level whose predictors are missing).
 
 **Processing** (as the Eelbrain Alice tutorial): EEG and acoustic predictors filtered 0.5-20 Hz, bad channels
-interpolated, 100 Hz, the 12 segments concatenated, TRF lags -100 to 1000 ms (long enough for linguistic
+interpolated, 100 Hz, the 12 segments concatenated (S26, S34, S35 and S36 have no marker for segment 1, so
+they use segments 2-12), TRF lags -100 to 1000 ms (long enough for linguistic
 responses), 5 contiguous cross-validation folds with one held out as the test set (as in the simulations).
 **ROI**: the top 25% of sensors by group-mean prediction accuracy at the `acoustic` level, averaged over all 12
 strategies equally, so the ROI favours no strategy (`summarize.real_roi`).
