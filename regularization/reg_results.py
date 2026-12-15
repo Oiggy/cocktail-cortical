@@ -98,9 +98,13 @@ def _expected(stage: str, n_subjects: int, n_levels: int) -> int:
 
 
 def _levels_ready() -> str:
-    "Shell code setting l to how many real-data levels have all their predictors (segment 1's files) on the cluster"
+    """Shell code setting l to how many real-data levels can be fitted: the acoustic and word predictors count as
+    ready because the real-data job makes them first (alice.py predictors); the cohort predictors only once their
+    files (segment 1's) are on the cluster, as they need the phoneme alignment."""
+    import alice
     predictors = f"{ALICE_DATASET}/derivatives/predictors"
-    tests = [' && '.join(f"[ -f {shlex.quote(f'{predictors}/1~{code}.pickle')} ]" for code in codes)
+    tests = [' && '.join(['true'] + [f"[ -f {shlex.quote(f'{predictors}/1~{code}.pickle')} ]"
+                                     for code in codes if code in alice.COHORT])
              for codes in P.LEVELS.values()]
     return 'l=0; ' + ''.join(f"if {t}; then l=$((l+1)); fi; " for t in tests)
 
