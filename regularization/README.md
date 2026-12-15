@@ -9,7 +9,7 @@ Two halves:
 
 - **Simulations** with semi-synthetic EEG (real cocktail-party predictors + designed ground-truth TRFs + 1/f noise):
   known TRFs, so we measure recovery accuracy, not only prediction.
-- **Real cocktail EEG**: no ground truth, so we measure prediction, split-half reliability, and whether the main
+- **Real Alice EEG**: no ground truth, so we measure prediction, split-half reliability, and whether the main
   analysis's conclusions depend on the strategy.
 
 Goal: a practical, condition-dependent guide for choosing regularization settings.
@@ -81,16 +81,34 @@ in `reg_parameters.SIM_SWEEPS` and `SIM_EXTRA_CASES`):
 Each case generates `n_subjects` simulated subjects sharing one ground-truth TRF with independent noise,
 topography and small latency/amplitude jitter.
 
-## 3. Real-data test cases
+## 3. Real data: the Alice EEG dataset
 
-A binaural cocktail-party EEG dataset, 13 subjects. Reduced for now to the **three most complex model
-configurations** from the plan's five (simpler ones can be added back later):
+Changed on 2026-12-15 at Christian Brodbeck's suggestion: the real data (and, next, the simulations' predictors)
+come from the **Alice** EEG dataset instead of the binaural cocktail dataset: Brennan & Hale (2019, PLoS ONE),
+in the Eelbrain version used by Brodbeck et al. (2023, eLife) (UMD DRUM, handle 1903/27591). 22 subjects
+listened to chapter one of *Alice in Wonderland* in 12 segments. On the cluster: `dataset/alice/` next to the
+repo (`eeg/S*/S*_alice-raw.fif`, `stimuli/1-12.wav`, `stimuli/AliceChapterOne-EEG.csv`). Loading and
+predictors: `alice.py`.
 
-- `diotic` with `FULL_BASE` — attended + ignored + mixture envelopes and onsets.
-- `dichotic` with `FULL_BASE` — same model, ear-specific channels.
-- `diotic-overt-masked` with `FULL_MASKED` — overt vs. masked onsets, most complex.
+**Model levels** (`reg_parameters.LEVELS`), least to most complex, each containing the level below it so that
+linguistic predictors are always fitted alongside the acoustics:
 
-Defined in `reg_parameters.REAL_CASES`.
+| Level | Name | Predictors |
+|---|---|---|
+| 1 | `envelope` | broadband gammatone envelope |
+| 2 | `acoustic` | 8-band gammatone envelope + 8-band gammatone onsets |
+| 3 | `cohort` | level 2 + phoneme onsets, phoneme surprisal, cohort entropy (Brodbeck et al. 2018 Current Biology; 2022 eLife) |
+| 4 | `word` | level 3 + word onsets, word n-gram surprisal (the dataset's `NGRAM` column; Brennan & Hale 2019) |
+
+Level 3 needs the timing of every phoneme, which the dataset does not include: it will come from the Montreal
+Forced Aligner (McAuliffe et al. 2017), checked against the dataset's own word onsets. Until then only levels 1
+and 2 are fitted (`run_real.py` skips a level whose predictors are missing).
+
+**Processing** (as the Eelbrain Alice tutorial): EEG and acoustic predictors filtered 0.5-20 Hz, bad channels
+interpolated, 100 Hz, the 12 segments concatenated, TRF lags -100 to 1000 ms (long enough for linguistic
+responses), 5 contiguous cross-validation folds with one held out as the test set (as in the simulations).
+**ROI**: the top 25% of sensors by group-mean prediction accuracy at the `acoustic` level, averaged over all 12
+strategies equally, so the ROI favours no strategy (`summarize.real_roi`).
 
 ## 4. Outcome measures
 
@@ -111,8 +129,8 @@ Defined in `reg_parameters.REAL_CASES`.
 - **TRF interpretability** (qualitative): expected auditory components, plausible latencies, scalp topographies.
 - **Convergence check**: do the strategies that recover TRFs best in simulations also give the most reliable
   and plausible TRFs in the real data?
-- The main analysis's predictor tests repeated with every strategy, to see whether the scientific conclusions
-  depend on the strategy.
+- **Level gains**: does each model level predict better than the level below it (paired over subjects), repeated
+  with every strategy, to see whether the scientific conclusion about the predictors depends on the strategy.
 
 Every strategy is fitted to the **same** data (same simulated subjects, same real subjects), so comparisons are
 paired over subjects. All measures use the held-out test partition that no fitting or stopping decision sees.
@@ -135,7 +153,7 @@ paired over subjects. All measures use the held-out test partition that no fitti
 |---|---|---|
 | 0 | Pilot: `unfreeze` on the cocktail data (`analysis/unfreeze_test.py`) | done |
 | 1 | Simulations: all 12 strategies × all simulation cases | ready to run (`01_simulations.ipynb`) |
-| 2 | Real cocktail data: all strategies × the 3 real cases, with the predictor tests | ready to run (`02_real_data.ipynb`) |
+| 2 | Real Alice data: all strategies × the 4 model levels | levels 1-2 ready to run (`02_real_data.ipynb`); levels 3-4 after the phoneme alignment |
 | 3 | Add back the simpler real-data cases (envelope-only, diotic env+onsets) | after 1–2 |
 | 4 | Interactions: the strategies that matter in phases 1–2, crossed with the properties that matter | after 1–2 |
 | 5 | Write-up | |
@@ -171,18 +189,19 @@ python regularization/reg_results.py status
 python regularization/reg_results.py log [JOB]
 ```
 
-Results (on the cluster only): `dataset/cocktail/bids_unfreeze/derivatives/results_regularization_factorial/`
+Results (on the cluster only): `dataset/alice/derivatives/results_regularization_factorial/`
 - `simulations/<case>/<strategy>/sub-XX.pickle`, `simulations_summary.pickle`
-- `real/<case>/<strategy>/sub-XX.pickle`, `real_tests/...`, `real_summary.pickle`
+- `real/<level>/<strategy>/sub-XX.pickle`, `real_summary.pickle`
 
 ## 9. Files
 
 | File | Role |
 |---|---|
 | `reg_parameters.py` | every setting: strategies, test cases, measures' settings, paths |
-| `simulate.py` | simulated EEG from the cocktail predictors and known TRFs |
+| `simulate.py` | simulated EEG from the cocktail predictors and known TRFs (to be moved to the Alice predictors) |
 | `run_simulations.py` | fits every strategy to every simulated case and subject; outcome measures |
-| `run_real.py` | fits every strategy to the real cocktail EEG; predictor tests |
+| `alice.py` | the Alice dataset: paths, predictors (acoustic, word; cohort after the alignment), loading the EEG |
+| `run_real.py` | fits every strategy to the real Alice EEG, for each model level and subject |
 | `summarize.py` | one summary per stage, with paired comparisons against the reference `global-l2` |
 | `reg_stats.py` | statistics for the factorial design, used by both notebooks: each setting on its own, the mixed-effects model, the Friedman test |
 | `reg_results.py` | runs the study on the cluster from the notebooks (check, submit, wait, resume) |

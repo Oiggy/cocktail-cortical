@@ -3,7 +3,7 @@
 read only the summary files.
 
     python regularization/summarize.py simulations
-    python regularization/summarize.py real
+    python regularization/summarize.py real    # Alice EEG: the ROI, ROI measures, TRF reliability, level gains
 """
 from __future__ import annotations
 
@@ -18,10 +18,10 @@ from scipy import stats
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import reg_parameters as P
-from analysis_paths import dataset_copy
+import alice
 
 SIM_MEASURES = ['r', 'ev', 'trf_r', 'gain', 'rel_error', 'null_share', 'trf_r_time', 'gain_time', 'latency_error', 'seconds']
-REAL_MEASURES = ['r_roi', 'ev_roi', 'r_all', 'ev_all', 'seconds']
+REAL_MEASURES = ['r_roi', 'ev_roi', 'r_all', 'ev_all', 'seconds']  # r_roi, ev_roi: added by real_roi()
 
 
 def collect(folder: Path, measures: list[str]) -> pd.DataFrame:
@@ -61,48 +61,94 @@ def compare(fits: pd.DataFrame, measures: list[str]) -> pd.DataFrame:
     return out.sort_values(['case', 'strategy'], key=lambda c: c.map(order) if c.name == 'strategy' else c)
 
 
-def reliability(folder: Path) -> pd.DataFrame:
+def real_roi(folder: Path) -> list[str]:
+    """The ROI (reg_parameters.ROI_LEVEL, ROI_FRACTION): the sensors with the highest group-mean prediction accuracy
+    at the ROI level, averaged over all strategies equally, so the ROI favours no strategy. If that level has no fits
+    yet, the lowest level that has them."""
+    cases = [c for c in P.REAL_CASES if any((folder / c).glob('*/sub-*.pickle'))]
+    case = P.ROI_LEVEL if P.ROI_LEVEL in cases else cases[0]
+    per_strategy = []
+    sensors = None
+    for strategy_dir in sorted((folder / case).glob('*')):
+        maps = []
+        for path in sorted(strategy_dir.glob('sub-*.pickle')):
+            result = pickle.loads(path.read_bytes())
+            sensors = sensors or result['sensors']
+            maps.append(result['r_map'])
+        if maps:
+            per_strategy.append(np.mean(maps, axis=0))
+    mean = np.mean(per_strategy, axis=0)
+    n = max(1, int(round(len(mean) * P.ROI_FRACTION)))
+    return [sensors[i] for i in np.argsort(mean)[::-1][:n]]
+
+
+def real_fits(folder: Path, roi: list[str]) -> tuple[pd.DataFrame, dict]:
+    """One row per real-data fit (as collect(), plus r_roi and ev_roi in the ROI), and the ROI-mean TRF of each fit:
+    {(case, strategy): {subject: {predictor: array}}}"""
+    rows, trfs = [], {}
+    for path in sorted(folder.glob('*/*/sub-*.pickle')):
+        r = pickle.loads(path.read_bytes())
+        index = [r['sensors'].index(s) for s in roi]
+        rows.append({'case': r['case'], 'strategy': r['strategy'], **P.STRATEGY_FACTORS.get(r['strategy'], {}),
+                     'subject': r['subject'], 'r_roi': float(r['r_map'][index].mean()),
+                     'ev_roi': float(r['ev_map'][index].mean()), 'r_all': r['r_all'], 'ev_all': r['ev_all'],
+                     'seconds': r['seconds']})
+        trfs.setdefault((r['case'], r['strategy']), {})[r['subject']] = {
+            x: h[index].astype(np.float32).mean(0) for x, h in r['trf'].items()}
+    return pd.DataFrame(rows), trfs
+
+
+def reliability(trfs: dict) -> pd.DataFrame:
     """Split-half reliability of the group TRFs (real data): the subjects split at random into two halves, the
     correlation of the two halves' mean ROI TRF, averaged over REAL_SPLIT_HALVES splits; per case, strategy and
     predictor. Higher = a TRF shape that depends less on which subjects are included."""
     rng = np.random.default_rng(0)
     rows = []
-    for strategy_dir in sorted(folder.glob('*/*')):
-        results = [pickle.loads(p.read_bytes()) for p in sorted(strategy_dir.glob('sub-*.pickle'))]
-        if len(results) < 4:
+    for (case, strategy), by_subject in sorted(trfs.items()):
+        if len(by_subject) < 4:
             continue
-        for x in results[0]['trf_roi']:
-            trfs = np.stack([r['trf_roi'][x].ravel() for r in results])
+        subjects = sorted(by_subject)
+        for x in by_subject[subjects[0]]:
+            data = np.stack([by_subject[s][x].ravel() for s in subjects])
             rs = []
             for _ in range(P.REAL_SPLIT_HALVES):
-                order = rng.permutation(len(trfs))
-                half = len(trfs) // 2
-                a, b = trfs[order[:half]].mean(0), trfs[order[half:]].mean(0)
+                order = rng.permutation(len(data))
+                half = len(data) // 2
+                a, b = data[order[:half]].mean(0), data[order[half:]].mean(0)
                 rs.append(np.corrcoef(a, b)[0, 1])
-            rows.append({'case': results[0]['case'], 'strategy': results[0]['strategy'], 'predictor': x,
-                         'split_half_r': float(np.nanmean(rs))})
+            rows.append({'case': case, 'strategy': strategy, 'predictor': x, 'split_half_r': float(np.nanmean(rs))})
     return pd.DataFrame(rows)
 
 
-def tests(folder: Path) -> pd.DataFrame:
-    "The predictor tests repeated with each strategy (run_real.py --tests)"
+def level_gains(fits: pd.DataFrame, measure: str = 'r_roi') -> pd.DataFrame:
+    """Does each model level predict better than the level below it, and does the answer depend on the strategy?
+    Per strategy and level: the mean paired difference (this level minus the one below, same subjects) and a paired
+    t-test. This is the study's scientific conclusion about the predictors, repeated with every strategy."""
     rows = []
-    for path in sorted(folder.glob('*/*/*.pickle')):
-        result = pickle.loads(path.read_bytes())
-        rows.append({k: result[k] for k in ('case', 'strategy', 'test', 't_max', 'p', 'roi_diff_mean')})
+    levels = [c for c in P.REAL_CASES if c in set(fits.case)]
+    for strategy, by_strategy in fits.groupby('strategy'):
+        table = by_strategy.pivot(index='subject', columns='case', values=measure)
+        for below, level in zip(levels, levels[1:]):
+            diff = (table[level] - table[below]).dropna()
+            p = stats.ttest_1samp(diff, 0).pvalue if len(diff) > 2 and diff.std() > 0 else np.nan
+            rows.append({'strategy': strategy, 'level': level, 'compared_with': below, 'measure': measure,
+                         'diff': diff.mean(), 'p': p, 'n': len(diff)})
     return pd.DataFrame(rows)
 
 
 def main(stage: str, folder: Path | None = None) -> None:
     measures = SIM_MEASURES if stage == 'simulations' else REAL_MEASURES
-    folder = folder or dataset_copy() / 'derivatives' / P.RESULTS_FOLDER / stage
-    fits = collect(folder, measures)
-    if fits.empty:
+    folder = folder or alice.results_dir() / stage
+    if not any(folder.glob('*/*/sub-*.pickle')):
         sys.exit(f"No fits in {folder}")
-    out = {'fits': fits, 'summary': compare(fits, measures)}
     if stage == 'real':
-        out['reliability'] = reliability(folder)
-        out['tests'] = tests(folder.parent / 'real_tests')
+        roi = real_roi(folder)
+        fits, trfs = real_fits(folder, roi)
+        out = {'fits': fits, 'summary': compare(fits, measures), 'roi': roi, 'reliability': reliability(trfs),
+               'levels': pd.concat([level_gains(fits, m) for m in ('r_roi', 'ev_roi')], ignore_index=True)}
+    else:
+        fits = collect(folder, measures)
+        out = {'fits': fits, 'summary': compare(fits, measures)}
     path = folder.parent / f'{stage}_summary.pickle'
     path.write_bytes(pickle.dumps(out, protocol=pickle.HIGHEST_PROTOCOL))
     print(f"{len(fits)} fits, {fits.case.nunique()} cases, {fits.strategy.nunique()} strategies -> {path}")

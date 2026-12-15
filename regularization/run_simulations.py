@@ -38,8 +38,8 @@ def cases() -> dict[str, dict]:
 def results_dir(root: Path | None) -> Path:
     if root is not None:
         return root
-    from analysis_paths import dataset_copy
-    return dataset_copy() / 'derivatives' / P.RESULTS_FOLDER / 'simulations'
+    import alice
+    return alice.results_dir() / 'simulations'
 
 
 def fit(sim: dict, strategy: dict) -> dict:

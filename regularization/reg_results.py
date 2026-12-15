@@ -40,9 +40,11 @@ ResultsNotReady = ex.ResultsNotReady
 
 # On the cluster, relative to the home folder (from analysis/parameters.py CLUSTER_RESULTS and CLUSTER_REPO)
 MAIN_DATASET = A.CLUSTER_RESULTS.replace('/derivatives/results', '')
-CLUSTER_FOLDER = f"{MAIN_DATASET}_unfreeze/derivatives/{P.RESULTS_FOLDER}"
+# The Alice dataset sits next to the cocktail one on the cluster (dataset/alice; regularization/alice.py)
+ALICE_DATASET = MAIN_DATASET.rsplit('/cocktail', 1)[0] + '/alice'
+CLUSTER_FOLDER = f"{ALICE_DATASET}/derivatives/{P.RESULTS_FOLDER}"
 STAGES = ('simulations', 'real')
-JOB_NAMES = 'reg-sim,reg-summary,reg-real'
+JOB_NAMES = 'reg-sim,reg-summary,reg-real,reg-pred'
 MAX_ROUNDS = 5  # resubmissions within one check_results() while each round saves more results (e.g. after a TIMEOUT)
 
 
@@ -86,32 +88,38 @@ def _unpushed_changes() -> str | None:
 
 # --- Progress of a stage ---
 
-def _expected(stage: str, n_subjects: int) -> int:
-    "How many saved results a complete stage has"
+def _expected(stage: str, n_subjects: int, n_levels: int) -> int:
+    """How many saved results a complete stage has. For the real data: the model levels whose predictors are made
+    (the cohort and word levels wait for the phoneme alignment) x strategies x subjects."""
     if stage == 'simulations':
         from run_simulations import cases
         return sum(case['n_subjects'] for case in cases().values()) * len(P.STRATEGIES)
-    fits = len(P.REAL_CASES) * len(P.STRATEGIES) * n_subjects
-    tests = sum(len(P.REAL_TESTS.get(model, ())) for _, model in P.REAL_CASES.values()) * len(P.STRATEGIES)
-    return fits + tests
+    return n_levels * len(P.STRATEGIES) * n_subjects
+
+
+def _levels_ready() -> str:
+    "Shell code setting l to how many real-data levels have all their predictors (segment 1's files) on the cluster"
+    predictors = f"{ALICE_DATASET}/derivatives/predictors"
+    tests = [' && '.join(f"[ -f {shlex.quote(f'{predictors}/1~{code}.pickle')} ]" for code in codes)
+             for codes in P.LEVELS.values()]
+    return 'l=0; ' + ''.join(f"if {t}; then l=$((l+1)); fi; " for t in tests)
 
 
 def _state(stage: str) -> dict:
     "Saved results of a stage on the cluster, how many a complete stage has, and whether its summary is up to date"
     folder = shlex.quote(CLUSTER_FOLDER)
     summary = f"{folder}/{stage}_summary.pickle"
-    parts = f"{folder}/real {folder}/real_tests" if stage == 'real' else f"{folder}/simulations"
+    parts = f"{folder}/real" if stage == 'real' else f"{folder}/simulations"
     command = (
         f"n=$(find {parts} -name '*.pickle' 2>/dev/null | wc -l); "
-        # subjects the real-data fits use: as many as in any finished case and strategy (each saves all its subjects
-        # together), else the subjects in the dataset
-        f"s=$(for d in {folder}/real/*/*/; do ls \"$d\" 2>/dev/null | grep -c '^sub-.*\\.pickle$'; done | sort -n | tail -1); "
-        f"[ -n \"$s\" ] && [ \"$s\" -gt 0 ] || s=$(ls -d {shlex.quote(MAIN_DATASET)}/sub-* 2>/dev/null | wc -l); "
+        # the subjects in the Alice dataset, and the real-data levels whose predictors are made
+        f"s=$(ls -d {shlex.quote(ALICE_DATASET)}/eeg/S* 2>/dev/null | wc -l); "
+        f"{_levels_ready()}"
         f"if [ -f {summary} ] && [ -z \"$(find {parts} -name '*.pickle' -newer {summary} 2>/dev/null | head -1)\" ]; "
-        f"then f=1; else f=0; fi; echo $n $s $f")
+        f"then f=1; else f=0; fi; echo $n $s $f $l")
     out = _run(command).stdout.decode().split()
-    saved, n_subjects, fresh = (int(x) for x in out[-3:])
-    return {'saved': saved, 'expected': _expected(stage, n_subjects), 'summary_fresh': bool(fresh)}
+    saved, n_subjects, fresh, n_levels = (int(x) for x in out[-4:])
+    return {'saved': saved, 'expected': _expected(stage, n_subjects, n_levels), 'summary_fresh': bool(fresh)}
 
 
 def status() -> None:

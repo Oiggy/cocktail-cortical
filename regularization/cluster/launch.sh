@@ -3,12 +3,12 @@
 # regularization/ run it for you over SSH (reg_results.check_results); by hand:
 #   bash regularization/cluster/launch.sh check         # set up and check everything, submit nothing
 #   bash regularization/cluster/launch.sh simulations   # simulated test cases
-#   bash regularization/cluster/launch.sh real          # real cocktail EEG
+#   bash regularization/cluster/launch.sh real          # real Alice EEG
 #   bash regularization/cluster/launch.sh all           # both
 #   bash regularization/cluster/launch.sh summary-simulations   # only the summary (or summary-real)
 # Checks on this node first (environment, inputs; nothing is fitted), so a problem shows
 # here, then submits the jobs; the laptop can then be switched off. Slurm emails when
-# each job ends. Results: dataset/cocktail/bids_unfreeze/derivatives/results_regularization_factorial/
+# each job ends. Results: dataset/alice/derivatives/results_regularization_factorial/
 set -euo pipefail
 STAGE="${1:-all}"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -51,11 +51,15 @@ if [ "$STAGE" = simulations ] || [ "$STAGE" = all ]; then
 fi
 
 if [ "$STAGE" = check ] || [ "$STAGE" = real ] || [ "$STAGE" = all ]; then
-    bash cluster/make_unfreeze_root.sh
     "$PY" regularization/run_real.py --check
 fi
 if [ "$STAGE" = real ] || [ "$STAGE" = all ]; then
-    REAL=$(sbatch --parsable --account=def-ibruce regularization/cluster/reg_real.sbatch)
-    echo "Submitted real-data fits, tests and summary: job $REAL"
+    PRED=$(sbatch --parsable --account=def-ibruce regularization/cluster/reg_alice_predictors.sbatch)
+    echo "Submitted Alice predictors: job $PRED"
+    NS=$("$PY" regularization/alice.py subjects | wc -w)
+    REAL=$(sbatch --parsable --account=def-ibruce --dependency=afterok:"$PRED" --array=0-$((NS - 1)) regularization/cluster/reg_real.sbatch)
+    echo "Submitted real-data fits: job $REAL ($NS subjects, after the predictors)"
+    SUMR=$(sbatch --parsable --account=def-ibruce --dependency=afterany:"$REAL" --export=ALL,STAGE=real regularization/cluster/reg_summarize.sbatch)
+    echo "Submitted real-data summary: job $SUMR (starts when the fits end)"
 fi
 echo "Check with: squeue -u \$USER ; logs in cluster/runs/"

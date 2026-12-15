@@ -4,9 +4,12 @@ notebooks; change it here.
 
 The study follows the research plan (Google Doc: "Regularization Study: Research Plan").
 """
-# --- Fit window and rate (as the main analysis, analysis/parameters.py) ---
-FS = 64                      # Hz
-TSTART, TSTOP = -0.100, 0.400  # s, TRF lags
+# --- Fit window and rate ---
+# 100 Hz as in the Eelbrain Alice tutorial (Brodbeck et al. 2023 eLife). The TRF window reaches 1 s because
+# responses to linguistic predictors (cohort, word surprisal) last longer than acoustic ones; every model level uses
+# the same window so the levels can be compared.
+FS = 100                       # Hz
+TSTART, TSTOP = -0.100, 1.000  # s, TRF lags
 
 # --- Boosting strategies ---
 # Full factorial design (Montgomery, Design and Analysis of Experiments): 3 x 2 x 2 = 12 strategies, every
@@ -129,28 +132,29 @@ SIM_KERNELS = {
 SIM_ROLE_GAIN = {'attend': 1.0, 'ignore': 0.4, 'mix': 0.6, 'unrelated': 1.0}  # relative size of each role's TRF
 SIM_JITTER = dict(latency=0.008, amplitude=0.2)  # per-subject variation of the TRFs (s, relative SD)
 
-# --- Real-data test cases (the cocktail EEG) ---
-# Reduced to the three most complex model configurations from the plan's five, to produce results faster
-# (the simpler cases can be added later). All three use the main analysis's model definitions.
-#   - diotic / FULL_BASE          : attended + ignored + mixture envelopes and onsets, single channel
-#   - dichotic / FULL_BASE        : same model, ear-specific channels
-#   - diotic-overt-masked / FULL_MASKED : overt vs. masked onsets, most complex
-REAL_CASES = {
-    'diotic':              ('diotic',  'FULL_BASE'),
-    'dichotic':            ('dichotic', 'FULL_BASE'),
-    'diotic-overt-masked': ('diotic',  'FULL_MASKED'),
-}  # name: (epoch, model name in analysis/parameters.py)
-REAL_PARTITIONS = -5  # as the main analysis (PARTITIONS): data concatenated, then 5 folds
+# --- Real data: the Alice EEG dataset ---
+# Brennan & Hale (2019, PLoS ONE), the Eelbrain version (UMD DRUM 1903/27591; Brodbeck et al. 2023 eLife), 22
+# subjects, chapter one of Alice in Wonderland in 12 segments. Loading and predictors: regularization/alice.py.
+ALICE_BAND = (0.5, 20)  # Hz: EEG and acoustic predictors filtered alike (Eelbrain Alice tutorial)
+# Model levels, least to most complex (agreed with Christian Brodbeck, 2026-12-15). Nested: each level holds the
+# level below it plus new predictors, so a linguistic predictor is always fitted alongside the acoustics.
+_ACOUSTIC = ['gammatone-8', 'gammatone-on-8']
+_COHORT = ['phoneme', 'phoneme-surprisal', 'cohort-entropy']  # cohort model (Brodbeck et al. 2018, 2022)
+_WORD = ['word', 'word-surprisal']  # word onsets and n-gram surprisal (Brennan & Hale 2019)
+LEVELS = {
+    'envelope': ['gammatone-1'],           # 1: broadband acoustic envelope
+    'acoustic': _ACOUSTIC,                 # 2: 8-band envelope + 8-band onsets
+    'cohort':   _ACOUSTIC + _COHORT,       # 3: + phoneme onsets, phoneme surprisal, cohort entropy
+    'word':     _ACOUSTIC + _COHORT + _WORD,  # 4: + word onsets, word surprisal
+}
+REAL_CASES = list(LEVELS)  # each level is one real-data test case
+# Cross-validation as in the simulations: the 12 segments concatenated, 5 contiguous folds, one held out for testing
+REAL_SPLIT = SIM_SPLIT
+# ROI for the ROI measures: the sensors with the highest group-mean prediction accuracy at the acoustic level,
+# averaged over all 12 strategies (so no strategy is favoured); the top ROI_FRACTION of sensors. Made in summarize.py.
+ROI_LEVEL = 'acoustic'
+ROI_FRACTION = 0.25
+REAL_SPLIT_HALVES = 200  # random splits of the subjects for the split-half reliability of the group TRFs
 
 # --- Where things go (on the cluster; nothing is saved on a local computer) ---
-RESULTS_FOLDER = 'results_regularization_factorial'  # under <dataset copy>/derivatives/; the factorial design's results.
-# The earlier 13-strategy results stay untouched in derivatives/results_regularization.
-
-# Predictor tests repeated with every strategy on the real data: does the choice of strategy change the
-# scientific conclusion? Each is the unique contribution of one predictor to the case's model (as the main
-# notebooks test it), in the ROI with TFCE. (kind, role): kind is 'envelope', 'onset', 'overt' or 'masked'.
-REAL_TESTS = {
-    'FULL_BASE':   [('onset', 'attend'), ('onset', 'ignore'), ('envelope', 'attend'), ('envelope', 'ignore')],
-    'FULL_MASKED': [('overt', 'attend'), ('masked', 'attend'), ('overt', 'ignore'), ('masked', 'ignore')],
-}
-REAL_SPLIT_HALVES = 200  # random splits of the subjects for the split-half reliability of the group TRFs
+RESULTS_FOLDER = 'results_regularization_factorial'  # under <Alice dataset>/derivatives/ (alice.results_dir)

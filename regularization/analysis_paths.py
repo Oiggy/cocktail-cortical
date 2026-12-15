@@ -1,4 +1,5 @@
-"""Where the study reads and writes on the cluster, worked out from the repo's location as the rest of the repo does
+"""Where the cocktail dataset is, for the parts of the study that still use it (the simulations' predictors, until they
+move to the Alice dataset; the Alice dataset itself: alice.py). Worked out from the repo's location as the rest of the repo does
 (analysis/experiment.py DATA_ROOT): the dataset sits in ../dataset/cocktail next to the repo.
 
 - predictors: read from the main dataset (bids/derivatives/predictors), never written.

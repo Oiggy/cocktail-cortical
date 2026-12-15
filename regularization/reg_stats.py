@@ -97,10 +97,12 @@ def mixed_model(data: pd.DataFrame, measure: str):
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')  # convergence warnings are reported in the 'converged' column instead
         model = smf.mixedlm(formula, data, groups=data['subject'].astype(str))
-        try:
-            return model.fit(reml=True)
-        except (np.linalg.LinAlgError, ValueError):
-            return model.fit(reml=True, method='powell')
+        for method in (None, 'powell'):  # None: statsmodels' default optimizer
+            try:
+                return model.fit(reml=True, method=method) if method else model.fit(reml=True)
+            except (np.linalg.LinAlgError, ValueError):
+                continue
+        return None  # e.g. not every strategy fitted yet
 
 
 def factorial_tests(fits: pd.DataFrame, measures: list[str]) -> pd.DataFrame:
@@ -124,9 +126,8 @@ def factorial_tests(fits: pd.DataFrame, measures: list[str]) -> pd.DataFrame:
                     continue
                 rows.append({'case': case, 'measure': m, 'term': _term_name(term), 'chi2': row['chi2'],
                              'df': int(row['df constraint']), 'p': row['P>chi2'], 'converged': result.converged})
-    out = pd.DataFrame(rows)
-    if len(out):
-        out['p_fdr'] = out.groupby(['measure', 'term'], group_keys=False)['p'].apply(_fdr)
+    out = pd.DataFrame(rows, columns=['case', 'measure', 'term', 'chi2', 'df', 'p', 'converged'])
+    out['p_fdr'] = out.groupby(['measure', 'term'], group_keys=False)['p'].apply(_fdr) if len(out) else []
     return out
 
 
