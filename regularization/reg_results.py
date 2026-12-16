@@ -16,6 +16,7 @@ From a terminal on the Mac, in the repo root (after bash cluster/connect.sh):
     python regularization/reg_results.py run real
     python regularization/reg_results.py status              # progress of both stages and the jobs
     python regularization/reg_results.py log [JOB]           # end of the latest (or a given) job's log
+    python regularization/reg_results.py language            # make sure the cohort predictors are current; report
 """
 from __future__ import annotations
 
@@ -197,9 +198,68 @@ def _refuse_unpushed(what: str) -> None:
             f"the old version. Commit and push them (GitHub Desktop), then run this again.")
 
 
+PY = '../micromamba/envs/cocktail-cortical-unfreeze/bin/python'  # on the cluster, relative to its copy of the repo
+
+
+def language_report(update: bool = False) -> None:
+    """How the cohort predictors came out (regularization/alice_language.py report): the MFA alignment against the
+    dataset's word onsets, the first-token approximation against exact GPT-2, GPT-2 surprisal against the dataset's
+    surprisal columns and word frequency, and the words the alignment places far from the dataset"""
+    print(_text(_in_repo(f'{PY} regularization/alice_language.py report', update)))
+
+
+def check_language(update: bool = True, wait: bool = True, poll: int = 60) -> None:
+    """Make sure the cohort predictors (phoneme timings, cohort model, GPT-2 word surprisal) are made with the current
+    code: if they are missing, or regularization/alice_language.py changed after they were made, submits the language
+    job (rebuilding its environment on the login node first if needed, 10-20 min) and waits for it. Then prints the
+    language report. check_results() runs this first, so the simulations and real fits always use current predictors."""
+    _refuse_unpushed('check the cohort predictors')
+    table = f'$HOME/{ALICE_DATASET}/derivatives/alignment/cohort.csv'
+    proc = _in_repo(f'if [ ! -f "{table}" ] || [ regularization/alice_language.py -nt "{table}" ]; then echo remake; '
+                    f'else echo current; fi', update)
+    if proc.stdout.decode().split()[-1:] != ['current']:
+        running = _text(_run("squeue -h -u $USER --name=reg-lang -o %i")).split()
+        if running:
+            ids = running
+            print(f"Cohort predictors: being made again by language job {', '.join(ids)}.")
+        else:
+            print("Cohort predictors: missing, or their code changed since they were made; making them again (the "
+                  "first time this also rebuilds the language environment on the login node, 10-20 min) ...")
+            ids = submit('language', update=False)
+        if not wait:
+            raise ResultsNotReady(f"Language job {ids[0]} is on the cluster. Run this again once it has finished.")
+        _wait(ids, poll)
+        for _ in range(6):  # the job record can lag a few seconds behind the job's end
+            states = _job_states(ids)
+            if any(word in states for word in ('COMPLETED', 'FAILED', 'CANCELLED', 'TIMEOUT', 'OUT_OF_ME')):
+                break
+            time.sleep(10)
+        if 'COMPLETED' not in states:
+            raise ResultsNotReady(f"The language job ended as {states}. End of its log:\n\n{log(ids[0], 40)}\n\n"
+                                  f"Send this to Claude.")
+        print(f"Language job {ids[0]} finished.")
+    else:
+        print("Cohort predictors: made with the current code.")
+    language_report()
+
+
+def remove_stale(stage: str) -> None:
+    "Remove a stage's saved fits made with older predictors (regularization/alice.py remove-stale), to be fitted again"
+    proc = _in_repo(f'{PY} regularization/alice.py remove-stale {shlex.quote(stage)} 2>&1 | grep -v -i warning', False)
+    print(_text(proc).splitlines()[-1] if _text(proc) else f"{stage}: could not check for stale fits")
+
+
+def quota() -> None:
+    "The project folder's use of space and number of files on the cluster (the file limit stopped jobs once)"
+    print(_text(_run("diskusage_report 2>/dev/null | grep -E 'Description|project'")))
+
+
 def check_results(stage: str, wait: bool = True, poll: int = 120) -> None:
     """Make sure a stage's results ('simulations' or 'real') are complete on the cluster with an up-to-date summary,
     computing what is missing; the notebook then reads them with load_summary(stage).
+
+    First the cohort predictors are checked (check_language: remade and waited for if their code changed), and fits
+    made with older predictors are removed so they are fitted again (remove_stale).
 
     All there: says so. Otherwise submits the jobs (or joins the ones already running), and with wait=True waits,
     printing a line whenever their state changes, until the summary is ready. If a round of jobs ends with results
@@ -208,6 +268,8 @@ def check_results(stage: str, wait: bool = True, poll: int = 120) -> None:
     again later (the laptop can be closed meanwhile; the cluster emails when jobs end)."""
     if stage not in STAGES:
         raise ValueError(f"stage={stage!r}; use one of {STAGES}")
+    check_language(wait=wait)  # the cohort predictors first, made again if their code changed
+    remove_stale(stage)        # fits made with older predictors are fitted again
     for _ in range(MAX_ROUNDS):
         state = _state(stage)
         if state['saved'] >= state['expected'] and state['summary_fresh']:
@@ -293,6 +355,8 @@ if __name__ == '__main__':
             check()
         elif command == 'run':
             check_results(sys.argv[2], wait='--no-wait' not in sys.argv)
+        elif command == 'language':
+            check_language()
         elif command == 'status':
             status()
         elif command == 'log':

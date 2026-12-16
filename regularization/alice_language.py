@@ -467,9 +467,26 @@ def check() -> None:
           f"cohort entropy mean {ph['entropy'].mean():.2f} bits")
 
 
+def report() -> None:
+    """check(), plus how GPT-2 surprisal relates to the dataset's surprisal columns and word frequency, and the words
+    whose MFA onset is more than 100 ms from the word table's"""
+    import pandas as pd
+    pd.set_option('display.width', 200, 'display.max_columns', 20)
+    check()
+    w = pd.read_csv(WORD_TABLE).join(alice.word_table()[['RNN', 'CFG', 'LogFreq']], on='row')
+    columns = ['lm_surprisal', 'cohort_surprisal', 'ngram_surprisal', 'RNN', 'CFG', 'LogFreq']
+    print("\nCorrelations (lm_surprisal: GPT-2, used for word-surprisal; cohort_surprisal: the first-token "
+          "approximation; ngram_surprisal, RNN, CFG: the dataset's columns; LogFreq: word frequency)")
+    print(w[columns].corr().round(2).to_string())
+    diff = (w['mfa_onset'] - w['onset']).abs()
+    far = w.assign(diff_ms=(diff * 1000).round())[diff > 0.1]
+    print(f"\n{len(far)} words with MFA and the word table more than 100 ms apart:")
+    print(far[['segment', 'word', 'onset', 'mfa_onset', 'diff_ms']].to_string(index=False))
+
+
 if __name__ == '__main__':
     command = sys.argv[1] if len(sys.argv) > 1 else 'check'
     if command == 'paths':
         print(CORPUS_DIR, MFA_DIR)
     else:
-        {'corpus': make_corpus, 'cohort': make_cohort, 'check': check}[command]()
+        {'corpus': make_corpus, 'cohort': make_cohort, 'check': check, 'report': report}[command]()

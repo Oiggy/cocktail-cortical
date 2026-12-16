@@ -27,6 +27,7 @@ impulses at the analysis rate and are not filtered.
     python regularization/alice.py predictors   # make the predictors that are missing (login node is fine)
     python regularization/alice.py check        # one subject's EEG loads, with the predictors made so far
     python regularization/alice.py subjects     # the subjects, space-separated
+    python regularization/alice.py remove-stale simulations   # remove fits made with older predictors (or: real)
 """
 from __future__ import annotations
 
@@ -116,9 +117,10 @@ def make_words(segment: int) -> None:
     contraction, e.g. "ll" of "I'll", gets the surprisal of that piece). word-surprisal waits for words.csv."""
     from eelbrain import save
     rows = word_table()[word_table()['Segment'] == segment]
-    save.pickle(_impulses(segment, rows['onset'], np.ones(len(rows)), 'word'), _path(segment, 'word'))
+    if not _newer(_path(segment, 'word'), STIMULUS_DIR / 'AliceChapterOne-EEG.csv'):
+        save.pickle(_impulses(segment, rows['onset'], np.ones(len(rows)), 'word'), _path(segment, 'word'))
     table = ALIGNMENT_DIR / 'words.csv'
-    if not table.exists():
+    if not table.exists() or _newer(_path(segment, 'word-surprisal'), table):
         return
     import pandas as pd
     lm = pd.read_csv(table).set_index('row')['lm_surprisal']
@@ -126,6 +128,11 @@ def make_words(segment: int) -> None:
     if surprisal.isna().any():
         raise ValueError(f"segment {segment}: {int(surprisal.isna().sum())} words without GPT-2 surprisal in {table}")
     save.pickle(_impulses(segment, rows['onset'], surprisal, 'word-surprisal'), _path(segment, 'word-surprisal'))
+
+
+def _newer(path: Path, source: Path) -> bool:
+    "`path` exists and was made after `source` changed (so it need not be made again)"
+    return path.exists() and path.stat().st_mtime >= source.stat().st_mtime
 
 
 def make_cohort(segment: int) -> bool:
@@ -137,8 +144,7 @@ def make_cohort(segment: int) -> bool:
     if not table.exists():
         return False
     import pandas as pd
-    if all(_path(segment, code).exists() and _path(segment, code).stat().st_mtime >= table.stat().st_mtime
-           for code in COHORT):
+    if all(_newer(_path(segment, code), table) for code in COHORT):
         return True
     rows = pd.read_csv(table)
     rows = rows[rows['segment'] == segment]
@@ -228,6 +234,35 @@ def load_subject(subject: str, codes: list[str]):
     return eeg, out
 
 
+def remove_stale(stage: str) -> None:
+    """Remove saved fits of a stage ('simulations' or 'real') that are older than a predictor they used (made before
+    that predictor was last changed), so they are fitted again with the current predictors. If any are removed, the
+    stage's summary and its record of submitted jobs go too (both describe the old fits)."""
+    folder = results_dir() / stage
+    if stage == 'simulations':
+        from run_simulations import cases
+        codes = {name: P.SIM_MODELS[case['model']] for name, case in cases().items()}
+    else:
+        codes = dict(P.LEVELS)
+    newest = {}
+    for case, case_codes in codes.items():
+        times = [p.stat().st_mtime for code in case_codes for p in PREDICTOR_DIR.glob(f'*~{code}.pickle')]
+        newest[case] = max(times) if times else 0
+    removed = {}
+    for path in folder.glob('*/*/sub-*.pickle'):
+        case = path.parts[-3]
+        if case in newest and path.stat().st_mtime < newest[case]:
+            path.unlink()
+            removed[case] = removed.get(case, 0) + 1
+    if removed:
+        for path in (results_dir() / f'{stage}_summary.pickle', results_dir() / 'requests' / f'{stage}.json'):
+            path.unlink(missing_ok=True)
+        print(f"{stage}: removed {sum(removed.values())} fits made with older predictors, to be fitted again "
+              f"({', '.join(f'{c} {n}' for c, n in sorted(removed.items()))})")
+    else:
+        print(f"{stage}: every saved fit uses the current predictors")
+
+
 def check() -> None:
     "One subject's EEG loads, with whichever predictors are made (the job makes the missing ones first)"
     subs = subjects()
@@ -247,4 +282,7 @@ def check() -> None:
 
 if __name__ == '__main__':
     command = sys.argv[1] if len(sys.argv) > 1 else 'check'
-    {'predictors': make_predictors, 'check': check, 'subjects': lambda: print(' '.join(subjects()))}[command]()
+    if command == 'remove-stale':
+        remove_stale(sys.argv[2])
+    else:
+        {'predictors': make_predictors, 'check': check, 'subjects': lambda: print(' '.join(subjects()))}[command]()
