@@ -21,10 +21,14 @@ echo "$(date '+%F %T') 1. corpus for MFA"
 "$LM" regularization/alice_language.py corpus
 read -r CORPUS OUT < <("$LM" regularization/alice_language.py paths)
 MODEL=$("$LM" -c "import sys; sys.path.insert(0, 'regularization'); import reg_parameters as P; print(P.COHORT_MFA_MODEL)")
-echo "$(date '+%F %T') 2. MFA alignment"
-TMP="${SLURM_TMPDIR:-/tmp}/mfa-$SLURM_JOB_ID"
-"$MM" run -n alice-mfa mfa align --clean --overwrite --single_speaker -j "$SLURM_CPUS_PER_TASK" \
-    --temporary_directory "$TMP" --g2p_model_path "$MODEL" "$CORPUS" "$MODEL" "$MODEL" "$OUT"
+if [ -f "$OUT/12.TextGrid" ] && [ "${REDO_ALIGNMENT:-0}" != 1 ]; then
+    echo "$(date '+%F %T') 2. MFA alignment: made already ($OUT), kept (REDO_ALIGNMENT=1 makes it again)"
+else
+    echo "$(date '+%F %T') 2. MFA alignment"
+    TMP="${SLURM_TMPDIR:-/tmp}/mfa-$SLURM_JOB_ID"
+    "$MM" run -n alice-mfa mfa align --clean --overwrite --single_speaker -j "$SLURM_CPUS_PER_TASK" \
+        --temporary_directory "$TMP" --g2p_model_path "$MODEL" "$CORPUS" "$MODEL" "$MODEL" "$OUT"
+fi
 echo "$(date '+%F %T') 3. context-based cohort model"
 "$LM" regularization/alice_language.py cohort
 echo "$(date '+%F %T') 4. predictors"

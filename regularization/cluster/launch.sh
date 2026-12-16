@@ -42,7 +42,9 @@ cohort_ready() {
     "$PY" -c "import sys; sys.path.insert(0, 'regularization'); import alice; sys.exit(1 if alice.missing_predictors(alice.COHORT) else 0)"
 }
 language_env() {
-    if [ ! -x "$WORK/micromamba/envs/alice-mfa/bin/mfa" ] || [ ! -x "$WORK/micromamba/envs/alice-lm/bin/python" ] \
+    local need_mfa=1
+    [ -f "$WORK/dataset/alice/derivatives/alignment/mfa/12.TextGrid" ] && need_mfa=0
+    if { [ "$need_mfa" = 1 ] && [ ! -x "$WORK/micromamba/envs/alice-mfa/bin/mfa" ]; } || [ ! -x "$WORK/micromamba/envs/alice-lm/bin/python" ] \
             || [ -z "$(ls "$WORK"/MFA/pretrained_models/dictionary/* 2>/dev/null)" ] \
             || [ -z "$(ls -d "$WORK"/.cache/huggingface/hub/models--* 2>/dev/null)" ]; then
         echo "Setting up the language environments (once; downloads the aligner and language models) ..."
@@ -63,10 +65,10 @@ predictors() {  # submits what makes the missing predictors, once; sets PRED_DEP
     PRED_DEP="--dependency=afterok:$PRED"
 }
 
-if [ "$STAGE" = language ]; then
+if [ "$STAGE" = language ]; then  # always (re)makes the cohort model and the predictors from it
     language_env
-    if cohort_ready; then echo "The cohort predictors are made already."; exit 0; fi
-    predictors
+    PRED=$(sbatch --parsable --account=def-ibruce regularization/cluster/reg_alice_language.sbatch)
+    echo "Submitted Alice cohort predictors (alignment if missing, cohort model, word surprisal, predictors): job $PRED"
     exit 0
 fi
 

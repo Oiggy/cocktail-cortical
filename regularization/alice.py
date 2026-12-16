@@ -18,7 +18,7 @@ Predictors (codes, as reg_parameters.LEVELS uses them):
     cohort-entropy     an impulse at each phoneme onset, scaled by the cohort entropy after it
                        (the three cohort predictors come from regularization/alice_language.py)
     word               an impulse at each word onset
-    word-surprisal     an impulse at each word onset, scaled by its n-gram surprisal (the table's NGRAM column)
+    word-surprisal     an impulse at each word onset, scaled by its GPT-2 surprisal (regularization/alice_language.py)
 
 The acoustic predictors are made as the main analysis makes them (predictors/gammatone_predictors.py), and filtered
 with the same band as the EEG when loaded, as in the Eelbrain Alice tutorial. The word and phoneme predictors are
@@ -111,15 +111,21 @@ def _impulses(segment: int, times, values, name: str):
 
 
 def make_words(segment: int) -> None:
-    """word: 1 at each word onset; word-surprisal: the word's n-gram surprisal (NGRAM) at its onset. Words without a
-    surprisal value get 0 in word-surprisal (and still count in word)."""
+    """word: 1 at each word onset (the word table's onsets); word-surprisal: the word's GPT-2 surprisal at its onset
+    (ALIGNMENT_DIR/words.csv, made with the cohort model by regularization/alice_language.py; the second piece of a
+    contraction, e.g. "ll" of "I'll", gets the surprisal of that piece). word-surprisal waits for words.csv."""
     from eelbrain import save
     rows = word_table()[word_table()['Segment'] == segment]
-    surprisal = rows['NGRAM'].astype(float)
-    if surprisal.isna().any():
-        print(f"segment {segment}: {int(surprisal.isna().sum())} words without NGRAM surprisal, set to 0")
     save.pickle(_impulses(segment, rows['onset'], np.ones(len(rows)), 'word'), _path(segment, 'word'))
-    save.pickle(_impulses(segment, rows['onset'], surprisal.fillna(0), 'word-surprisal'), _path(segment, 'word-surprisal'))
+    table = ALIGNMENT_DIR / 'words.csv'
+    if not table.exists():
+        return
+    import pandas as pd
+    lm = pd.read_csv(table).set_index('row')['lm_surprisal']
+    surprisal = lm.reindex(rows.index)
+    if surprisal.isna().any():
+        raise ValueError(f"segment {segment}: {int(surprisal.isna().sum())} words without GPT-2 surprisal in {table}")
+    save.pickle(_impulses(segment, rows['onset'], surprisal, 'word-surprisal'), _path(segment, 'word-surprisal'))
 
 
 def make_cohort(segment: int) -> bool:

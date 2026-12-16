@@ -3,7 +3,7 @@
 # (regularization/alice_language.py). launch.sh runs it when something is missing; by hand, from the repo root:
 #   bash regularization/cluster/setup_language_env.sh
 # Makes, next to the repo:
-#   micromamba/envs/alice-mfa   the Montreal Forced Aligner (conda-forge)
+#   micromamba/envs/alice-mfa   the Montreal Forced Aligner (conda-forge), only until the alignment is made
 #   micromamba/envs/alice-lm    PyTorch (CPU), transformers and wordfreq, for the cohort model
 #   MFA/                        MFA's english_us_arpa acoustic model, pronunciation dictionary and G2P model
 #   .cache/huggingface/         the language model (reg_parameters.COHORT_LM, GPT-2 XL: about 6 GB)
@@ -19,17 +19,22 @@ MM="$WORK/bin/micromamba"
 export PIP_CONFIG_FILE=/dev/null
 unset PIP_FIND_LINKS PIP_NO_INDEX PIP_INDEX_URL PIP_EXTRA_INDEX_URL PIP_PREFER_BINARY
 
-if [ ! -x "$MAMBA_ROOT_PREFIX/envs/alice-mfa/bin/mfa" ]; then
-    "$MM" create -y -n alice-mfa -c conda-forge "montreal-forced-aligner>=3.4,<4"
-fi
-"$MM" run -n alice-mfa mfa version
-MODEL=$("$MM" run -n alice-mfa python -c "import sys; sys.path.insert(0, '$REPO/regularization'); import reg_parameters as P; print(P.COHORT_MFA_MODEL)")
-for kind in acoustic dictionary g2p; do
-    if [ -z "$(ls "$MFA_ROOT_DIR/pretrained_models/$kind/$MODEL".* 2>/dev/null)" ]; then
-        "$MM" run -n alice-mfa mfa model download "$kind" "$MODEL"
+# The aligner is needed only until the alignment exists (its TextGrids); the cohort model needs only its dictionary
+if [ -f "$WORK/dataset/alice/derivatives/alignment/mfa/12.TextGrid" ] && [ -n "$(ls "$MFA_ROOT_DIR"/pretrained_models/dictionary/* 2>/dev/null)" ]; then
+    echo "MFA alignment exists: the aligner's environment is not needed"
+else
+    if [ ! -x "$MAMBA_ROOT_PREFIX/envs/alice-mfa/bin/mfa" ]; then
+        "$MM" create -y -n alice-mfa -c conda-forge "montreal-forced-aligner>=3.4,<4"
     fi
-done
-echo "MFA models: $(ls "$MFA_ROOT_DIR"/pretrained_models/*/ | tr '\n' ' ')"
+    "$MM" run -n alice-mfa mfa version
+    MODEL=$("$MM" run -n alice-mfa python -c "import sys; sys.path.insert(0, '$REPO/regularization'); import reg_parameters as P; print(P.COHORT_MFA_MODEL)")
+    for kind in acoustic dictionary g2p; do
+        if [ -z "$(ls "$MFA_ROOT_DIR/pretrained_models/$kind/$MODEL".* 2>/dev/null)" ]; then
+            "$MM" run -n alice-mfa mfa model download "$kind" "$MODEL"
+        fi
+    done
+    echo "MFA models: $(ls "$MFA_ROOT_DIR"/pretrained_models/*/ | tr '\n' ' ')"
+fi
 
 if [ ! -x "$MAMBA_ROOT_PREFIX/envs/alice-lm/bin/python" ]; then
     "$MM" create -y -n alice-lm -c conda-forge python=3.12 "pytorch=*=cpu*" transformers safetensors pandas scipy numpy

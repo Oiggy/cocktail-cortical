@@ -102,7 +102,7 @@ linguistic predictors are always fitted alongside the acoustics:
 | 1 | `envelope` | broadband gammatone envelope |
 | 2 | `acoustic` | 8-band gammatone envelope + 8-band gammatone onsets |
 | 3 | `cohort` | level 2 + phoneme onsets, phoneme surprisal, cohort entropy (Brodbeck et al. 2018 Current Biology; 2022 eLife) |
-| 4 | `word` | level 3 + word onsets, word n-gram surprisal (the dataset's `NGRAM` column; Brennan & Hale 2019) |
+| 4 | `word` | level 3 + word onsets, word surprisal from GPT-2 XL (Heilbron et al. 2022 PNAS) |
 
 Level 3 needs the timing of every phoneme, which the dataset does not include (`alice_language.py`):
 - **Alignment**: the Montreal Forced Aligner (McAuliffe et al. 2017), `english_us_arpa` acoustic model and
@@ -115,6 +115,10 @@ Level 3 needs the timing of every phoneme, which the dataset does not include (`
 - **Approximation**: a word's probability comes from GPT-2's prediction of its first word piece (token), shared
   among the words starting with that piece by frequency; running GPT-2 on every lexicon word at every point is
   not practical. `alice_language.py check` reports how closely this agrees with exact GPT-2 word surprisal.
+- **Word surprisal (level 4)**: exact GPT-2 XL surprisal of each word, from the same run. Changed on 2026-12-16
+  from the dataset's `NGRAM` column, which showed no relation to word frequency (r = 0.00) and r = 0.15 with GPT-2.
+- **Contractions**: the dataset's table splits them ("I'll" into "I" + "ll"); GPT-2 reads them as written ("I'll")
+  and the cohort model treats them as one spoken word.
 
 **Processing** (as the Eelbrain Alice tutorial): EEG and acoustic predictors filtered 0.5-20 Hz, bad channels
 interpolated, 100 Hz, the 12 segments concatenated (S26, S34, S35 and S36 have no marker for segment 1, so

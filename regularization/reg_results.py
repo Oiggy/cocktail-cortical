@@ -174,7 +174,8 @@ def check(update: bool = True) -> None:
 
 
 def submit(stage: str, update: bool = True) -> list[str]:
-    """Submit the jobs of a stage ('simulations', 'real', or 'summary-<stage>' for the summary alone). From the Mac,
+    """Submit the jobs of a stage ('simulations', 'real', 'language' to remake the cohort model and the predictors
+    from it, or 'summary-<stage>' for the summary alone). From the Mac,
     first updates the cluster's copy of the repo from GitHub. Returns the job IDs."""
     _refuse_unpushed(f'submit {stage}')
     proc = _in_repo(f'bash regularization/cluster/launch.sh {shlex.quote(stage)}', update)

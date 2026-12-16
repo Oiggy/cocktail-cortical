@@ -315,16 +315,40 @@ class Lexicon:
         return sparse.csr_matrix((values, (rows, cols)), shape=(len(self.words), len(tokenizer)))
 
 
+# The word table splits contractions into two words ("I'll" -> "I", "ll"; "don't" -> "don", "t"). For GPT-2 the
+# second piece is written as English writes it ("'ll", attached to the word before), and the cohort model hears the
+# two pieces as one spoken word ("i'll", as the pronunciation dictionary has it).
+CLITICS = {'s', 't', 'll', 've', 're', 'd', 'm'}
+
+
+def is_clitic(table, i: int) -> bool:
+    "Word i is the second piece of a contraction: a clitic right after a word of the same segment"
+    return (i > 0 and str(table['Word'].iat[i]).strip().lower() in CLITICS
+            and table['Segment'].iat[i] == table['Segment'].iat[i - 1])
+
+
+def spoken_words(table) -> list[list[int]]:
+    "The word-table positions of each spoken word: one position, or two for a contraction"
+    units = []
+    for i in range(len(table)):
+        if units and is_clitic(table, i):
+            units[-1].append(i)
+        else:
+            units.append([i])
+    return units
+
+
 def story_tokens(table, tokenizer):
-    """The story as GPT-2 tokens: end-of-text, then ' word' per word-table word, '.' after each sentence's last word.
-    Returns (ids, start, stop): word i is ids[start[i]:stop[i]]."""
+    """The story as GPT-2 tokens: end-of-text, then ' word' per word-table word ("'ll" for the second piece of a
+    contraction), '.' after each sentence's last word. Returns (ids, start, stop): word i is ids[start[i]:stop[i]]."""
     ids, start, stop = [tokenizer.eos_token_id], [], []
     sentence = list(zip(table['Segment'], table['Sentence']))
     for i, word in enumerate(table['Word']):
         start.append(len(ids))
-        ids += tokenizer.encode(' ' + str(word).strip(), add_special_tokens=False)
+        text = "'" + str(word).strip() if is_clitic(table, i) else ' ' + str(word).strip()
+        ids += tokenizer.encode(text, add_special_tokens=False)
         stop.append(len(ids))
-        if i + 1 == len(sentence) or sentence[i + 1] != sentence[i]:
+        if i + 1 == len(sentence) or (sentence[i + 1] != sentence[i] and not is_clitic(table, i + 1)):
             ids += tokenizer.encode('.', add_special_tokens=False)
     return ids, start, stop
 
@@ -359,11 +383,18 @@ def make_cohort() -> None:
     word_table, phonemes = aligned()
     table = words()
     assert list(word_table['row']) == list(table['row'])
-    story = {}
     by_row = {row: tuple(g['phone']) for row, g in phonemes.groupby('row', sort=False)}
-    for row, word in zip(table['row'], table['Word']):
-        if row in by_row and spelling(word):
-            story.setdefault(spelling(word), set()).add(by_row[row])
+    rows = list(table['row'])
+    # each spoken word: its spelling ("i'll" for a contraction), its phonemes, and the rows they belong to
+    units = []
+    for positions in spoken_words(table):
+        word = "'".join(spelling(table['Word'].iat[i]) for i in positions)
+        phones = [(rows[i], ph) for i in positions for ph in by_row.get(rows[i], ())]
+        if word.strip("'") and phones:
+            units.append((positions[0], word, phones))
+    story = {}
+    for _, word, phones in units:
+        story.setdefault(word, set()).add(tuple(ph for _, ph in phones))
     lexicon = Lexicon(read_dictionary(mfa_dictionary()), story)
 
     tokenizer = AutoTokenizer.from_pretrained(P.COHORT_LM)
@@ -371,42 +402,48 @@ def make_cohort() -> None:
     first_token = lexicon.first_token_map(tokenizer)
     ids, start, stop = story_tokens(table, tokenizer)
     needed = {q for a, b in zip(start, stop) for q in range(a - 1, b - 1)}
-    owner = {a - 1: i for i, a in enumerate(start)}  # the position whose prediction is word i's first token
+    owner = {start[i] - 1: (i, word, phones) for i, word, phones in units}  # predicts a spoken word's first token
     lm_surprisal = np.zeros(len(table))
     word_position = {q: i for i, (a, b) in enumerate(zip(start, stop)) for q in range(a - 1, b - 1)}
-    measures = {}  # row -> (surprisal per phoneme, entropy per phoneme, -log2 p(word) of the approximation)
+    per_phoneme = {}  # (row, position in the row's word) -> (surprisal, entropy)
+    approx_surprisal = {}  # row of a spoken word's first piece -> -log2 p(word) of the first-token approximation
     for q, logp in log_probabilities(ids, needed, model, P.COHORT_LM_CONTEXT):
-        i = word_position[q]
-        lm_surprisal[i] -= logp[ids[q + 1]] / np.log(2)
+        lm_surprisal[word_position[q]] -= logp[ids[q + 1]] / np.log(2)
         if q not in owner:
             continue
-        row = table['row'].iat[i]
-        if row not in by_row or not spelling(table['Word'].iat[i]):
-            continue
+        i, word, phones = owner[q]
+        pron = tuple(ph for _, ph in phones)
         p_word = first_token.dot(np.exp(logp))  # p(word | context) for every lexicon word (not normalised)
         p = p_word[lexicon.entry_word] / lexicon.n_prons[lexicon.entry_word]
         cum_p = np.concatenate([[0], np.cumsum(p)])
         with np.errstate(divide='ignore', invalid='ignore'):
             plogp = np.where(p > 0, p * np.log2(p), 0)
         cum_plogp = np.concatenate([[0], np.cumsum(plogp)])
-        sums = [cum_p[b] - cum_p[a] for a, b in lexicon.ranges(by_row[row])]
-        entropy = [np.log2(s) - (cum_plogp[b] - cum_plogp[a]) / s
-                   for s, (a, b) in zip(sums[1:], lexicon.ranges(by_row[row])[1:])]
+        ranges = lexicon.ranges(pron)
+        sums = [cum_p[b] - cum_p[a] for a, b in ranges]
+        entropy = [max(0.0, np.log2(s) - (cum_plogp[b] - cum_plogp[a]) / s) for s, (a, b) in zip(sums[1:], ranges[1:])]
         surprisal = [-np.log2(b / a) for a, b in zip(sums, sums[1:])]
-        own = np.flatnonzero(lexicon.entry_word == lexicon.index[spelling(table['Word'].iat[i])])
-        approx = -np.log2(p[own].sum() / sums[0])
-        measures[row] = (surprisal, entropy, approx)
-        if len(measures) % 500 == 0:
-            print(f"{len(measures)} words done", flush=True)
+        count = {}
+        for (row, _), su, en in zip(phones, surprisal, entropy):
+            count[row] = count.get(row, 0) + 1
+            per_phoneme[row, count[row]] = (su, en)
+        own = np.flatnonzero(lexicon.entry_word == lexicon.index[word])
+        approx_surprisal[rows[i]] = -np.log2(p[own].sum() / sums[0])
+        if len(approx_surprisal) % 500 == 0:
+            print(f"{len(approx_surprisal)} words done", flush=True)
 
-    phonemes['surprisal'] = [measures[r][0][k - 1] for r, k in zip(phonemes['row'], phonemes['position'])]
-    phonemes['entropy'] = [measures[r][1][k - 1] for r, k in zip(phonemes['row'], phonemes['position'])]
+    phonemes['surprisal'] = [per_phoneme[r, k][0] for r, k in zip(phonemes['row'], phonemes['position'])]
+    phonemes['entropy'] = [per_phoneme[r, k][1] for r, k in zip(phonemes['row'], phonemes['position'])]
     word_table['lm_surprisal'] = lm_surprisal
-    word_table['cohort_surprisal'] = [measures[r][2] if r in measures else np.nan for r in word_table['row']]
+    word_table['cohort_surprisal'] = [approx_surprisal.get(r, np.nan) for r in word_table['row']]
     word_table['ngram_surprisal'] = table['NGRAM'].to_numpy()
+    word_table['contraction_piece'] = [is_clitic(table, i) for i in range(len(table))]
+    n_contractions = int(word_table['contraction_piece'].sum())
+    measures = approx_surprisal
     phonemes.to_csv(COHORT_TABLE, index=False)
     word_table.to_csv(WORD_TABLE, index=False)
-    print(f"{len(phonemes)} phonemes of {len(measures)} words -> {COHORT_TABLE}")
+    print(f"{len(phonemes)} phonemes of {len(measures)} spoken words ({n_contractions} contractions written as one "
+          f"word) -> {COHORT_TABLE}")
     check()
 
 
@@ -420,7 +457,7 @@ def check() -> None:
           f"without phonemes (left out of the cohort predictors): {int((w['n_phones'] == 0).sum())}")
     print(f"word onsets, MFA vs. the word table: median difference {diff.median():.0f} ms, "
           f"90% within {diff.quantile(0.9):.0f} ms, largest {diff.max():.0f} ms")
-    ok = w[['lm_surprisal', 'cohort_surprisal', 'ngram_surprisal']].dropna()
+    ok = w[['lm_surprisal', 'cohort_surprisal', 'ngram_surprisal']].dropna()  # first piece of each spoken word
     r_lm = np.corrcoef(ok['lm_surprisal'], ok['cohort_surprisal'])[0, 1]
     r_ng = np.corrcoef(ok['lm_surprisal'], ok['ngram_surprisal'])[0, 1]
     print(f"word surprisal: first-token approximation vs. exact GPT-2 r = {r_lm:.2f}; "

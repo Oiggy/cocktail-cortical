@@ -60,7 +60,8 @@ ALICE_MIN_SEGMENTS = 10  # of 12: a subject missing more segment markers is not 
 # level below it plus new predictors, so a linguistic predictor is always fitted alongside the acoustics.
 _ACOUSTIC = ['gammatone-8', 'gammatone-on-8']
 _COHORT = ['phoneme', 'phoneme-surprisal', 'cohort-entropy']  # cohort model (Brodbeck et al. 2018, 2022)
-_WORD = ['word', 'word-surprisal']  # word onsets and n-gram surprisal (Brennan & Hale 2019)
+_WORD = ['word', 'word-surprisal']  # word onsets and GPT-2 word surprisal (Heilbron et al. 2022 PNAS); chosen over
+# the dataset's NGRAM column on 2026-12-16, which showed no relation to word frequency (r = 0.00) and r = 0.15 with GPT-2
 LEVELS = {
     'envelope': ['gammatone-1'],           # 1: broadband acoustic envelope
     'acoustic': _ACOUSTIC,                 # 2: 8-band envelope + 8-band onsets
